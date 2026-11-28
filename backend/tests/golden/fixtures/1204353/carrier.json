@@ -1,0 +1,87 @@
+{
+  "content": {
+    "_links": {
+      "basics": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/1204353/basics"
+      },
+      "cargo carried": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/1204353/cargo-carried"
+      },
+      "operation classification": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/1204353/operation-classification"
+      },
+      "docket numbers": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/1204353/docket-numbers"
+      },
+      "carrier active-For-hire authority": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/1204353/authority"
+      },
+      "self": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/1204353"
+      }
+    },
+    "carrier": {
+      "allowedToOperate": "Y",
+      "bipdInsuranceOnFile": "750",
+      "bipdInsuranceRequired": "Y",
+      "bipdRequiredAmount": "750",
+      "bondInsuranceOnFile": "0",
+      "bondInsuranceRequired": "u",
+      "brokerAuthorityStatus": "N",
+      "cargoInsuranceOnFile": "0",
+      "cargoInsuranceRequired": "u",
+      "carrierOperation": {
+        "carrierOperationCode": "A",
+        "carrierOperationDesc": "Interstate"
+      },
+      "censusTypeId": {
+        "censusType": "C",
+        "censusTypeDesc": "CARRIER",
+        "censusTypeId": 1
+      },
+      "commonAuthorityStatus": "A",
+      "contractAuthorityStatus": "N",
+      "crashTotal": 0,
+      "dbaName": "JELEN'S TRANSPORTATION",
+      "dotNumber": 1204353,
+      "driverInsp": 2,
+      "driverOosInsp": 0,
+      "driverOosRate": 0,
+      "driverOosRateNationalAverage": "5.51",
+      "ein": 550856007,
+      "fatalCrash": 0,
+      "hazmatInsp": 0,
+      "hazmatOosInsp": 0,
+      "hazmatOosRate": 0,
+      "hazmatOosRateNationalAverage": "4.5",
+      "injCrash": 0,
+      "isPassengerCarrier": "N",
+      "issScore": null,
+      "legalName": "JELEN'S TRANSPORTATION INC",
+      "mcs150Outdated": "N",
+      "oosDate": null,
+      "oosRateNationalAverageYear": "2009-2010",
+      "phyCity": "LONG POND",
+      "phyCountry": "US",
+      "phyState": "PA",
+      "phyStreet": "534 MINSI TRAIL W",
+      "phyZipcode": "18334",
+      "reviewDate": null,
+      "reviewType": null,
+      "safetyRating": null,
+      "safetyRatingDate": null,
+      "safetyReviewDate": null,
+      "safetyReviewType": null,
+      "snapshotDate": null,
+      "statusCode": "A",
+      "totalDrivers": 6,
+      "totalPowerUnits": 6,
+      "towawayCrash": 0,
+      "vehicleInsp": 0,
+      "vehicleOosInsp": 0,
+      "vehicleOosRate": 0,
+      "vehicleOosRateNationalAverage": "20.72"
+    }
+  },
+  "retrievalDate": "2026-11-27T02:21:00.715+0000"
+}

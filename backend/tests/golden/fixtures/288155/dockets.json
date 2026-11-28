@@ -1,0 +1,16 @@
+{
+  "content": [
+    {
+      "docketNumber": 186214,
+      "docketNumberId": 102641,
+      "dotNumber": 288155,
+      "prefix": "MC"
+    }
+  ],
+  "retrievalDate": "2026-11-27T02:21:19.425+0000",
+  "_links": {
+    "self": {
+      "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/288155/mc-numbers"
+    }
+  }
+}

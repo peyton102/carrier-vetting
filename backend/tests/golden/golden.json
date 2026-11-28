@@ -1,0 +1,108 @@
+{
+  "_comment": "Golden expected verdicts for carrier-vetting pipeline. keyReasons are substring-matched against reasons+warnings+notes.",
+  "288155": {
+    "name": "DAYBREAK EXPRESS INC",
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
+  },
+  "338323": {
+    "name": "JOHN R ANDERSON TRUCKING INC",
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections"] },
+    "sw":    { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections"] }
+  },
+  "461082": {
+    "name": "FREERKSEN TRUCKING INC",
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
+  },
+  "1204353": {
+    "name": "JELEN'S TRANSPORTATION INC",
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections"] },
+    "sw":    { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections"] }
+  },
+  "1835635": {
+    "name": "GLOBE LOGISTICS INC",
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
+  },
+  "1887601": {
+    "name": "BLUE PARROT TRANSPORT INC",
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
+  },
+  "1967437": {
+    "name": "ZDS INTERNATIONAL INC",
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["Ghost-carrier pattern"] },
+    "sw":    { "verdict": "REJECT", "keyReasons": ["Ghost-carrier pattern"] }
+  },
+  "2123265": {
+    "name": "BROTHERS TRANSPORT LLC",
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
+  },
+  "2405573": {
+    "name": "AFC TRANSPORT INC",
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
+  },
+  "2640993": {
+    "name": "GULLY TRANSPORT LLC",
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["Liability insurance cancelled", "Driver OOS rate 7.1% exceeds the 7% hard limit"] },
+    "sw":    { "verdict": "REJECT", "keyReasons": ["Auto liability $0 is below the federal minimum", "Driver OOS rate 7.1% exceeds the 7% hard limit", "Hours of Service BASIC 72%"] }
+  },
+  "2872911": {
+    "name": "TSK SERVICES INC",
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["no phone number found", "0 vehicle inspections"] },
+    "sw":    { "verdict": "HOLD", "keyReasons": ["no phone number found", "0 vehicle inspections"] }
+  },
+  "2939905": {
+    "name": "UGN LOGISTICS INC",
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
+  },
+  "3050833": {
+    "name": "HMD LLC",
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "sw":    { "verdict": "REJECT", "keyReasons": ["Drug/alcohol violation"] }
+  },
+  "3139785": {
+    "name": "AZURION LOGISTICS INC",
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections"] },
+    "sw":    { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections"] }
+  },
+  "3174273": {
+    "name": "DMF TRUCKING INC",
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["Ghost-carrier pattern"] },
+    "sw":    { "verdict": "REJECT", "keyReasons": ["Ghost-carrier pattern"] }
+  },
+  "3191457": {
+    "name": "ABS TRANSPORTATION INC",
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
+  },
+  "3447652": {
+    "name": "W A BRAXTON & SONS TRANSPORT LLC",
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
+  },
+  "4023986": {
+    "name": "VICTOR TUI",
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
+  },
+  "4409898": {
+    "name": "ALIDADE EXPRESS INC",
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["Not Authorized", "active federal Out-of-Service order", "Ghost-carrier pattern"] },
+    "sw":    { "verdict": "REJECT", "keyReasons": ["Not Authorized", "active federal Out-of-Service order", "Ghost-carrier pattern"] }
+  },
+  "4494929": {
+    "name": "KARELIA FREIGHT LLC",
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["suspension notice served", "Authority age"] },
+    "sw":    { "verdict": "HOLD", "keyReasons": ["suspension notice served", "Authority age", "mileage"] }
+  },
+  "4573287": {
+    "name": "NACE TOWING LLC",
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections", "Authority age"] },
+    "sw":    { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections", "Authority age"] }
+  }
+}

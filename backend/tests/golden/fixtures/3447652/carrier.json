@@ -1,0 +1,87 @@
+{
+  "content": {
+    "_links": {
+      "basics": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/3447652/basics"
+      },
+      "cargo carried": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/3447652/cargo-carried"
+      },
+      "operation classification": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/3447652/operation-classification"
+      },
+      "docket numbers": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/3447652/docket-numbers"
+      },
+      "carrier active-For-hire authority": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/3447652/authority"
+      },
+      "self": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/3447652"
+      }
+    },
+    "carrier": {
+      "allowedToOperate": "Y",
+      "bipdInsuranceOnFile": "1000",
+      "bipdInsuranceRequired": "Y",
+      "bipdRequiredAmount": "1000",
+      "bondInsuranceOnFile": "0",
+      "bondInsuranceRequired": "u",
+      "brokerAuthorityStatus": "N",
+      "cargoInsuranceOnFile": "0",
+      "cargoInsuranceRequired": "u",
+      "carrierOperation": {
+        "carrierOperationCode": "A",
+        "carrierOperationDesc": "Interstate"
+      },
+      "censusTypeId": {
+        "censusType": "C",
+        "censusTypeDesc": "CARRIER",
+        "censusTypeId": 1
+      },
+      "commonAuthorityStatus": "A",
+      "contractAuthorityStatus": "N",
+      "crashTotal": 0,
+      "dbaName": null,
+      "dotNumber": 3447652,
+      "driverInsp": 56,
+      "driverOosInsp": 1,
+      "driverOosRate": 1.7857142857142858,
+      "driverOosRateNationalAverage": "5.51",
+      "ein": 993032858,
+      "fatalCrash": 0,
+      "hazmatInsp": 0,
+      "hazmatOosInsp": 0,
+      "hazmatOosRate": 0,
+      "hazmatOosRateNationalAverage": "4.5",
+      "injCrash": 0,
+      "isPassengerCarrier": "N",
+      "issScore": null,
+      "legalName": "W A BRAXTON & SONS TRANSPORT LLC",
+      "mcs150Outdated": "N",
+      "oosDate": null,
+      "oosRateNationalAverageYear": "2009-2010",
+      "phyCity": "CHICAGO",
+      "phyCountry": "US",
+      "phyState": "IL",
+      "phyStreet": "142 W 62ND ST UNIT 203",
+      "phyZipcode": "60621",
+      "reviewDate": null,
+      "reviewType": null,
+      "safetyRating": null,
+      "safetyRatingDate": null,
+      "safetyReviewDate": null,
+      "safetyReviewType": null,
+      "snapshotDate": null,
+      "statusCode": "A",
+      "totalDrivers": 10,
+      "totalPowerUnits": 10,
+      "towawayCrash": 0,
+      "vehicleInsp": 22,
+      "vehicleOosInsp": 3,
+      "vehicleOosRate": 13.636363636363637,
+      "vehicleOosRateNationalAverage": "20.72"
+    }
+  },
+  "retrievalDate": "2026-11-27T02:21:11.717+0000"
+}

@@ -1,0 +1,634 @@
+// golden.test.js — Replays captured fixtures through the full lookup->merge->rules
+// pipeline with no network calls.  Runs in both SW-connected and no-SW modes.
+//
+// npm run test:golden
+
+import { readFileSync, readdirSync, existsSync } from 'fs';
+import { join, dirname } from 'path';
+import { fileURLToPath } from 'url';
+import { XMLParser } from 'fast-xml-parser';
+
+import { fmcsaDotLookup, fetchSocrataGrantDate } from '../../routes/fmcsa.js';
+import { fetchInsuranceHistory } from '../../routes/insurance.js';
+import { mergeResults, applyToSubmission } from '../../lib/lookup_merge.js';
+import { runVettingRules, DEFAULT_SETTINGS } from '../../lib/rules_engine.js';
+import { generateVettingPDF } from '../../lib/pdf_generator.js';
+import { rowToCfg } from '../../lib/settings.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const FIXTURES  = join(__dirname, 'fixtures');
+const DB_DIR    = join(FIXTURES, 'db');
+
+// ── Load DB fixtures ─────────────────────────────────────────────────────────
+
+function loadJson(path) {
+  if (!existsSync(path)) return null;
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+const SETTINGS_ROW       = loadJson(join(DB_DIR, 'tenant_settings.json'));
+const INSUR_CANCELLATIONS = loadJson(join(DB_DIR, 'insurance_cancellations.json')) || [];
+const ENFORCEMENT        = loadJson(join(DB_DIR, 'enforcement.json')) || {};
+const OOS_AVERAGES       = loadJson(join(DB_DIR, 'oos_averages.json'));
+
+// Build settings: DB row -> rowToCfg -> merge with defaults.
+// Filter out undefined values so they don't override defaults (matches production behavior
+// when a rowToCfg key maps a DB column that doesn't exist yet).
+const rawMapped = SETTINGS_ROW ? rowToCfg(SETTINGS_ROW) : {};
+const definedMapped = Object.fromEntries(Object.entries(rawMapped).filter(([, v]) => v !== undefined));
+const CFG = { ...DEFAULT_SETTINGS, ...definedMapped };
+
+// Validate: every rowToCfg key that maps to a DEFAULT_SETTINGS key must not be undefined,
+// UNLESS the DB column genuinely doesn't exist (listed in DB_COLUMN_MISSING).
+if (SETTINGS_ROW) {
+  const mapped = rawMapped;
+  // Columns that rowToCfg maps but don't exist in the DB table yet — default is used.
+  const DB_COLUMN_MISSING = new Set(['chameleonLookbackDays']);
+  for (const [key, val] of Object.entries(mapped)) {
+    if (DB_COLUMN_MISSING.has(key)) continue;
+    if (val === undefined && key in DEFAULT_SETTINGS) {
+      throw new Error(`[GOLDEN] Settings mapping gap: rowToCfg produced undefined for '${key}' — ` +
+        `check tenant_settings.json has the matching DB column`);
+    }
+  }
+  // Reverse check: every DEFAULT_SETTINGS key (except intentionally unmapped ones) should
+  // have a corresponding rowToCfg output.
+  const INTENTIONALLY_UNMAPPED = new Set([]);
+  for (const key of Object.keys(DEFAULT_SETTINGS)) {
+    if (INTENTIONALLY_UNMAPPED.has(key)) continue;
+    if (!(key in mapped)) {
+      throw new Error(`[GOLDEN] Settings mapping gap: DEFAULT_SETTINGS key '${key}' has no rowToCfg mapping — ` +
+        `add it to rowToCfg or INTENTIONALLY_UNMAPPED`);
+    }
+  }
+
+  // Column-coverage check: every column in the fixture (except metadata) must be consumed
+  // by rowToCfg. Catches DB columns that exist but rowToCfg silently ignores.
+  const METADATA_KEYS = new Set(['_comment', 'tenant_slug', 'updated_at', 'id', 'created_at']);
+  const baseline = JSON.stringify(rowToCfg({}));
+  for (const snakeKey of Object.keys(SETTINGS_ROW)) {
+    if (METADATA_KEYS.has(snakeKey)) continue;
+    // Run rowToCfg with ONLY this key — if output differs from empty-row baseline, the key is consumed
+    const probe = JSON.stringify(rowToCfg({ [snakeKey]: SETTINGS_ROW[snakeKey] }));
+    if (probe === baseline) {
+      throw new Error(`[GOLDEN] Fixture column '${snakeKey}' is not consumed by rowToCfg — ` +
+        `add a mapping in settings.js or remove the column from tenant_settings.json`);
+    }
+  }
+}
+
+// ── SaferWatch XML parser (mirrors saferwatch.js logic) ─────────────────────
+
+function str(v) { return v != null ? String(v) : ''; }
+
+function parseMoney(raw) {
+  if (raw == null || raw === '') return '';
+  const n = parseFloat(String(raw).replace(/[$,\s]/g, ''));
+  if (isNaN(n)) return '';
+  return String(Math.round(n / 1000) * 1000);
+}
+
+function fmtOos(raw) {
+  if (raw == null || raw === '') return '';
+  const n = parseFloat(raw);
+  return isNaN(n) ? '' : n.toFixed(2);
+}
+
+function normalizeDate(raw) {
+  if (!raw) return '';
+  const s = String(raw).trim();
+  if (s === '0000-00-00') return '';
+  const mdy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (mdy) return `${mdy[3]}-${mdy[1].padStart(2, '0')}-${mdy[2].padStart(2, '0')}`;
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const d = new Date(s);
+  if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+  return '';
+}
+
+function swNormalizeAuthority(common, contract, revocation) {
+  if ((revocation || '').toLowerCase() === 'yes') return 'Revocation Pending';
+  const c = (common   || '').toLowerCase().trim();
+  const k = (contract || '').toLowerCase().trim();
+  if (c === 'active')   return 'Active-Common';
+  if (k === 'active')   return 'Active-Contract';
+  if ((c === 'inactive' || c === 'none') && (k === 'inactive' || k === 'none' || k === '')) return 'Inactive';
+  if ((k === 'inactive' || k === 'none') && (c === 'inactive' || c === 'none' || c === '')) return 'Inactive';
+  return '';
+}
+
+function swNormalizeRating(raw) {
+  const r = (raw || '').toLowerCase().trim();
+  if (r === 'satisfactory')   return 'Satisfactory';
+  if (r === 'conditional')    return 'Conditional';
+  if (r === 'unsatisfactory') return 'Unsatisfactory';
+  return 'None/Unrated';
+}
+
+function extractCargo(certData) {
+  const empty = { amount: '', expiration: '' };
+  if (!certData) return empty;
+  const certs = certData.Certificate;
+  if (!certs) return empty;
+  const certList = Array.isArray(certs) ? certs : [certs];
+  for (const cert of certList) {
+    const covs = cert.Coverage;
+    if (!covs) continue;
+    const covList = Array.isArray(covs) ? covs : [covs];
+    for (const cov of covList) {
+      if (/cargo/i.test(cov.type || '')) {
+        return { amount: parseMoney(cov.coverageLimit), expiration: normalizeDate(str(cov.expirationDate)) };
+      }
+    }
+  }
+  return empty;
+}
+
+function extractAutoLiabilityExpiration(certData) {
+  if (!certData) return '';
+  const certs = certData.Certificate;
+  if (!certs) return '';
+  const certList = Array.isArray(certs) ? certs : [certs];
+  for (const cert of certList) {
+    const covs = cert.Coverage;
+    if (!covs) continue;
+    const covList = Array.isArray(covs) ? covs : [covs];
+    for (const cov of covList) {
+      if (/liab|bipd|auto/i.test(cov.type || '')) return normalizeDate(str(cov.expirationDate));
+    }
+  }
+  return '';
+}
+
+function parseSaferWatchXml(xmlText) {
+  if (!xmlText || typeof xmlText !== 'string' || !xmlText.includes('CarrierService32')) return null;
+
+  const parser = new XMLParser({
+    ignoreAttributes: false,
+    attributeNamePrefix: '@_',
+    isArray: (name) => ['Certificate', 'Coverage'].includes(name),
+  });
+  const parsed = parser.parse(xmlText);
+  const root = parsed['CarrierService32.CarrierLookup'];
+  if (!root) return null;
+
+  const wrapper = root.ResponseDO || {};
+  if (str(wrapper.status) !== 'APPROVED' || str(wrapper.action) !== 'OK') return null;
+
+  const details    = root.CarrierDetails;
+  if (!details) return null;
+
+  const identity   = details.Identity       || {};
+  const authority  = details.Authority      || {};
+  const safety     = details.Safety         || {};
+  const inspection = details.Inspection     || {};
+  const operation  = details.Operation      || {};
+  const equipment  = details.Equipment      || {};
+  const insurance  = details.FMCSAInsurance || {};
+  const certData   = details.CertData       || null;
+
+  const cargo      = extractCargo(certData);
+  const drvInspUS  = parseInt(str(inspection.inspectDrvUS || ''), 10);
+  const vehInspUS  = parseInt(str(inspection.inspectVehUS || ''), 10);
+  const drvSufficientBasic = !isNaN(drvInspUS) && drvInspUS >= 3;
+  const drvSufficientFit   = !isNaN(drvInspUS) && drvInspUS >= 5;
+  const vehSufficient      = !isNaN(vehInspUS) && vehInspUS >= 5;
+  const hasInsp    = !isNaN(drvInspUS) && drvInspUS > 0;
+  const csPct      = parseFloat(str(safety.controlSubPCT));
+  const csAlert    = str(safety.controlSubAlert).trim().toLowerCase();
+
+  let drugAlcoholViolation = null;
+  let drugAlcoholSource    = null;
+  if (csAlert === 'yes') {
+    drugAlcoholViolation = true;
+    drugAlcoholSource = `Auto-filled from SaferWatch — violation detected`;
+  } else if (!isNaN(csPct) && csPct > 0 && hasInsp) {
+    drugAlcoholViolation = true;
+    drugAlcoholSource = `Auto-filled from FMCSA records via SaferWatch — violation found`;
+  } else if (!isNaN(csPct) && csPct === 0 && hasInsp) {
+    drugAlcoholViolation = false;
+    drugAlcoholSource = `Auto-filled from FMCSA records via SaferWatch — 0 violations found`;
+  } else if (!isNaN(drvInspUS) && drvInspUS === 0) {
+    drugAlcoholViolation = null;
+    drugAlcoholSource = `SaferWatch: no driver inspections on record — answer required`;
+  }
+
+  const swFields = {
+    carrierName:             str(identity.legalName),
+    authorityStatus:         swNormalizeAuthority(str(authority.commonAuthority), str(authority.contractAuthority), str(authority.commonAuthorityRevocation)),
+    authorityGrantDate:      normalizeDate(str(authority.authGrantDate)),
+    safetyRating:            swNormalizeRating(str(safety.rating)),
+    unsafeDrivingBasic:      drvSufficientBasic ? str(safety.unsafeDrvPCT) : '',
+    hosBasic:                drvSufficientBasic ? str(safety.hosPCT) : '',
+    vehicleMaintenanceBasic: vehSufficient ? str(safety.vehMaintPCT) : '',
+    autoLiability:           parseMoney(insurance.bipdOnFile),
+    cargoInsurance:          cargo.amount,
+    truckOosPct:             fmtOos(inspection.inspectVehOOSPctUS),
+    driverOosPct:            fmtOos(inspection.inspectDrvOOSPctUS),
+    inspections24mo:         str(inspection.inspectTotalUS),
+    powerUnits:              str(equipment.totalPower),
+    activeFederalOOS:        str(operation.outOfService).toLowerCase() === 'yes',
+    autoLiabilityExpiration: extractAutoLiabilityExpiration(certData),
+    cargoExpiration:         cargo.expiration,
+    insuranceDataAsOf:       new Date().toISOString(),
+  };
+
+  const filledFields = Object.entries(swFields)
+    .filter(([, v]) => v !== '' && v !== false && v != null)
+    .map(([k]) => k);
+
+  return {
+    ok: true,
+    ...swFields,
+    filledFields,
+    drugAlcoholViolation,
+    drugAlcoholSource,
+    bipdRequired:    parseMoney(insurance.bipdRequired),
+    inspectVehUS:    isNaN(vehInspUS) ? null : vehInspUS,
+    inspectDrvUS:    isNaN(drvInspUS) ? null : drvInspUS,
+    basicDataSufficiency: {
+      unsafeDriving:         isNaN(drvInspUS) ? null : (drvSufficientBasic ? 'ok' : 'insufficient'),
+      hos:                   isNaN(drvInspUS) ? null : (drvSufficientBasic ? 'ok' : 'insufficient'),
+      vehicleMaintenance:    isNaN(vehInspUS) ? null : (vehSufficient ? 'ok' : 'insufficient'),
+      driverFitness:         isNaN(drvInspUS) ? null : (drvSufficientFit ? 'ok' : 'insufficient'),
+      crashIndicator:        null,
+      vehicleDriverObserved: null,
+      hazmat:                null,
+    },
+    extraBasics: {
+      controlledSubstancesPct: str(safety.controlSubPCT),
+      driverFitnessPct:        drvSufficientFit ? str(safety.drvFitPCT) : '',
+    },
+    rawBasics: {
+      unsafeDrivingPct:      str(safety.unsafeDrvPCT),
+      hosPct:                str(safety.hosPCT),
+      vehicleMaintenancePct: str(safety.vehMaintPCT),
+      driverFitnessPct:      str(safety.drvFitPCT),
+    },
+  };
+}
+
+// ── Fixture loading ─────────────────────────────────────────────────────────
+
+function loadFixture(dot, name) {
+  const p = join(FIXTURES, dot, name);
+  if (!existsSync(p)) return null;
+  const raw = readFileSync(p, 'utf8');
+  if (name.endsWith('.html') || name.endsWith('.xml')) return raw;
+  try { return JSON.parse(raw); } catch { return raw; }
+}
+
+// ── Build self-enforcement from DB fixtures ─────────────────────────────────
+
+function buildSelfEnforcement(dot) {
+  const reasons = [];
+  const dotNum = parseInt(dot, 10);
+
+  for (const o of (ENFORCEMENT.oos_orders ?? [])) {
+    if (o.dot_number !== dotNum) continue;
+    reasons.push({
+      type:        'oos',
+      description: `OOS order: ${o.oos_reason ?? ''}`,
+      date:        o.oos_date ?? null,
+      rescindDate: o.rescind_date ?? null,
+      stillActive: !o.rescind_date,
+      eventDate:   o.oos_date ?? null,
+    });
+  }
+  for (const r of (ENFORCEMENT.safer_revocations ?? [])) {
+    if (r.dot_number !== dotNum) continue;
+    reasons.push({ type: 'revocation', description: r.order_type_desc, date: r.effective_date ?? null, rescindDate: null, stillActive: true, eventDate: r.effective_date ?? null });
+  }
+  for (const n of (ENFORCEMENT.safer_revocation_notices ?? [])) {
+    if (n.dot_number !== dotNum) continue;
+    const serveLabel = n.serve_date ? `served ${n.serve_date}` : '(serve date unknown)';
+    reasons.push({ type: 'revocation_notice', description: `Revocation notice ${serveLabel} — no effective date on record`, date: null, rescindDate: null, stillActive: false, eventDate: null });
+  }
+  for (const m of (ENFORCEMENT.motus_suspensions ?? [])) {
+    if (m.dot_number !== dotNum) continue;
+    reasons.push({ type: 'suspension', description: m.order_type_desc, date: m.effective_date ?? null, rescindDate: null, stillActive: true, eventDate: m.effective_date ?? null });
+  }
+  for (const n of (ENFORCEMENT.motus_suspension_notices ?? [])) {
+    if (n.dot_number !== dotNum) continue;
+    const serveLabel = n.serve_date ? `served ${n.serve_date}` : '(serve date unknown)';
+    reasons.push({ type: 'suspension_notice', description: `Suspension notice ${serveLabel} — no effective date on record`, date: null, rescindDate: null, stillActive: false, eventDate: null });
+  }
+
+  // Lapsed BIPD from insurance_cancellations
+  const lapsed = INSUR_CANCELLATIONS.find(c => c.dot_number === dotNum && c.status === 'lapsed');
+  if (lapsed) {
+    reasons.push({ type: 'lapsed_bipd', description: 'Lapsed BIPD insurance, no replacement on file', date: lapsed.effective_date ?? null, rescindDate: null, stillActive: true, eventDate: lapsed.effective_date ?? null });
+  }
+
+  return reasons;
+}
+
+// ── Build insurance result from fixtures + DB ───────────────────────────────
+
+function buildInsuranceResult(dot, history) {
+  const dotNum = parseInt(dot, 10);
+  const cancel = INSUR_CANCELLATIONS.find(c => c.dot_number === dotNum);
+
+  if (!cancel) {
+    return { bipdCancelPending: false, bipdCancelLapsed: false, history };
+  }
+
+  if (cancel.status === 'lapsed') {
+    return {
+      bipdCancelPending: false,
+      bipdCancelLapsed: true,
+      effectiveDate: cancel.effective_date,
+      insuranceCompany: cancel.insurance_company ?? null,
+      history,
+    };
+  }
+
+  // pending
+  const effDate = new Date(cancel.effective_date);
+  const daysUntil = Math.ceil((effDate - Date.now()) / 86_400_000);
+  return {
+    bipdCancelPending: true,
+    bipdCancelLapsed: false,
+    effectiveDate: cancel.effective_date,
+    transDate: cancel.trans_date ?? null,
+    insuranceCompany: cancel.insurance_company ?? null,
+    daysUntil,
+    history,
+  };
+}
+
+// ── Build chameleon mock response ───────────────────────────────────────────
+
+function buildChameleonResponse(dot) {
+  const selfEnforcement = buildSelfEnforcement(dot);
+  const loadedAt = ENFORCEMENT.daily_load_status?.[0]?.last_verified_at ?? new Date().toISOString();
+  return {
+    notReviewed: false,
+    matches: [],  // no linked-carrier mocking in golden (would need census DB)
+    selfEnforcement,
+    fmcsaRegisteredEmail: null,  // set by pipeline from census
+    contactChange: null,
+    enforcementTablesLoadedAt: loadedAt,
+  };
+}
+
+// ── Fetch mock — serves fixture files based on URL patterns ─────────────────
+
+function createFetchMock(dot) {
+  const carrier        = loadFixture(dot, 'carrier.json');
+  const authority      = loadFixture(dot, 'authority.json');
+  const dockets        = loadFixture(dot, 'dockets.json');
+  const saferHtml      = loadFixture(dot, 'safer.html');
+  const insurActive    = loadFixture(dot, 'insurance_active.json');
+  const insurHistory   = loadFixture(dot, 'insurance_history.json');
+  const authHist       = loadFixture(dot, 'auth_history.json');
+
+  return async function mockFetch(url) {
+    const u = typeof url === 'string' ? url : url.toString();
+
+    // QCMobile carrier
+    if (u.includes(`/carriers/${dot}`) && !u.includes('/authority') && !u.includes('/docket')) {
+      if (!carrier || carrier._error) return { ok: false, status: 404, json: async () => carrier, text: async () => JSON.stringify(carrier) };
+      return { ok: true, status: 200, json: async () => carrier, text: async () => JSON.stringify(carrier) };
+    }
+    // QCMobile authority
+    if (u.includes(`/carriers/${dot}/authority`)) {
+      if (!authority || authority._error) return { ok: false, status: 404, json: async () => authority, text: async () => '' };
+      return { ok: true, status: 200, json: async () => authority, text: async () => JSON.stringify(authority) };
+    }
+    // QCMobile docket-numbers
+    if (u.includes(`/carriers/${dot}/docket-number`)) {
+      if (!dockets || dockets._error) return { ok: false, status: 404, json: async () => null, text: async () => '' };
+      return { ok: true, status: 200, json: async () => dockets, text: async () => JSON.stringify(dockets) };
+    }
+    // SAFER HTML
+    if (u.includes('safer.fmcsa.dot.gov')) {
+      if (!saferHtml || (typeof saferHtml === 'object' && saferHtml._error)) {
+        return { ok: false, status: 503, text: async () => '', json: async () => ({}) };
+      }
+      return { ok: true, status: 200, text: async () => saferHtml, json: async () => ({}) };
+    }
+    // Socrata insurance active (c5y8-a4uz)
+    if (u.includes('c5y8-a4uz')) {
+      const data = insurActive && !insurActive._error ? insurActive : [];
+      return { ok: !insurActive?._error, status: insurActive?._error ? 400 : 200, json: async () => data, text: async () => JSON.stringify(data) };
+    }
+    // Socrata insurance history (3uet-3z4i)
+    if (u.includes('3uet-3z4i')) {
+      const data = insurHistory && !insurHistory._error ? insurHistory : [];
+      return { ok: !insurHistory?._error, status: insurHistory?._error ? 400 : 200, json: async () => data, text: async () => JSON.stringify(data) };
+    }
+    // Socrata auth history (yu5v-wbh6)
+    if (u.includes('yu5v-wbh6')) {
+      const data = authHist && !authHist._error ? authHist : [];
+      return { ok: !authHist?._error, status: authHist?._error ? 400 : 200, json: async () => data, text: async () => JSON.stringify(data) };
+    }
+
+    // Fallback: 404 for anything else
+    console.warn(`[GOLDEN] Unmocked URL: ${u.slice(0, 120)}`);
+    return { ok: false, status: 404, json: async () => null, text: async () => '' };
+  };
+}
+
+// ── Run one carrier through the full pipeline ───────────────────────────────
+
+async function runPipeline(dot, mode) {
+  const origFetch = globalThis.fetch;
+  const mockFetch = createFetchMock(dot);
+  globalThis.fetch = mockFetch;
+
+  const origKey = process.env.FMCSA_WEBKEY;
+  process.env.FMCSA_WEBKEY = 'golden-test-stub';
+
+  try {
+    // 1. FMCSA lookup
+    let fmcsa = null;
+    let fmcsaCannotVerify = false;
+    try {
+      fmcsa = await fmcsaDotLookup(dot, 'golden-test-stub');
+    } catch (e) {
+      if (e.httpStatus === 404) {
+        return { error: `DOT ${dot} not found` };
+      }
+      fmcsaCannotVerify = true;
+      fmcsa = { cannotVerify: true, error: e.message };
+    }
+
+    // 2. Socrata authority grant date fallback (same logic as lookup.js)
+    const swNotConnected = mode === 'no-sw';
+    if (!fmcsaCannotVerify && fmcsa && !fmcsa.authorityGrantDate && swNotConnected) {
+      const socrata = await fetchSocrataGrantDate(dot);
+      if (socrata.date) {
+        fmcsa.authorityGrantDate = socrata.date;
+        if (!fmcsa.filledFields?.includes('authorityGrantDate')) {
+          fmcsa.filledFields = [...(fmcsa.filledFields ?? []), 'authorityGrantDate'];
+        }
+        if (fmcsa.sourceErrors?.authorityGrantDate) delete fmcsa.sourceErrors.authorityGrantDate;
+      } else if (socrata.error) {
+        fmcsa.sourceErrors = fmcsa.sourceErrors ?? {};
+        fmcsa.sourceErrors.authorityGrantDate = socrata.error;
+      }
+      if (socrata.reinstatementNote) fmcsa._authorityReinstatementNote = socrata.reinstatementNote;
+    }
+
+    // 3. Insurance lookup (fetch-based history + DB-based cancellation)
+    const history = await fetchInsuranceHistory(dot);
+    const insurance = buildInsuranceResult(dot, history);
+
+    // 4. Chameleon mock (from enforcement DB fixtures)
+    const chameleon = buildChameleonResponse(dot);
+
+    // 5. SaferWatch response (SW mode only — parse saved XML)
+    let sw = null;
+    if (mode === 'sw') {
+      const swXml = loadFixture(dot, 'saferwatch.xml');
+      sw = parseSaferWatchXml(swXml);
+    }
+
+    // 6. Merge
+    const { autoFilled, fieldSources, serverFields } = mergeResults({
+      fmcsa: fmcsaCannotVerify ? null : fmcsa,
+      sw,
+      insurance,
+      chameleon,
+      swNotConnected,
+    });
+
+    // 7. Inject national average OOS cache
+    if (OOS_AVERAGES) {
+      serverFields.nationalAvgOosCached = OOS_AVERAGES;
+    }
+
+    // 8. Inject no-SW autoLiability fallback (same as lookup.js section 5)
+    if (swNotConnected && !fmcsaCannotVerify && fmcsa && autoFilled.autoLiability) {
+      fmcsa.autoLiability = autoFilled.autoLiability.value;
+      if (!fmcsa.filledFields?.includes('autoLiability')) {
+        fmcsa.filledFields = [...(fmcsa.filledFields ?? []), 'autoLiability'];
+      }
+    }
+
+    // 9. Build carrier data via applyToSubmission
+    // Fixed dispatcher inputs: phone = FMCSA phone, email = FMCSA email, drug/alcohol = "No"
+    const browserData = {};
+    for (const [k, v] of Object.entries(autoFilled)) {
+      browserData[k] = v.value;
+    }
+    // Fixed inputs
+    browserData.drugAlcoholViolation = false;
+    if (!browserData.dispatcherPhone && fmcsa?.phone) browserData.dispatcherPhone = fmcsa.phone;
+    if (!browserData.dispatcherEmail && fmcsa?.email) browserData.dispatcherEmail = fmcsa.email;
+
+    const savedLookup = { auto_filled: autoFilled, server_fields: serverFields };
+    const carrierData = applyToSubmission(savedLookup, browserData);
+
+    // 10. Run rules with precision-transportation settings
+    const result = runVettingRules(carrierData, CFG);
+
+    // 11. PDF sanity check
+    let pdfOk = false;
+    try {
+      const buf = await generateVettingPDF({
+        carrierData,
+        verdict:      result.verdict,
+        tier:         result.tier,
+        reasons:      result.reasons,
+        warnings:     result.warnings ?? [],
+        notes:        result.notes ?? [],
+        authorityDays: result.authorityDays,
+        override:     null,
+        generatedAt:  new Date(),
+        recordId:     '00000000-0000-0000-0000-golden000001',
+        settings:     CFG,
+        brokerName:   'Golden Test Brokerage',
+        fieldSources,
+        timesUsed:    0,
+        reissued:     false,
+      });
+      pdfOk = Buffer.isBuffer(buf) && buf.length > 500 && buf.slice(0, 4).toString() === '%PDF';
+    } catch (e) {
+      console.error(`[GOLDEN] PDF failed for DOT ${dot} (${mode}): ${e.message}`);
+    }
+
+    return {
+      verdict:    result.verdict,
+      tier:       result.tier,
+      reasons:    result.reasons,
+      warnings:   result.warnings,
+      notes:      result.notes,
+      pdfOk,
+      carrierName: carrierData.carrierName || fmcsa?.carrierName || '',
+    };
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origKey === undefined) delete process.env.FMCSA_WEBKEY;
+    else process.env.FMCSA_WEBKEY = origKey;
+  }
+}
+
+// ── Test runner ─────────────────────────────────────────────────────────────
+
+function assert(cond, msg) { if (!cond) throw new Error(msg); }
+
+export default async function goldenTests() {
+  const results = [];
+  const dots = readdirSync(FIXTURES).filter(d => /^\d+$/.test(d));
+
+  // Load golden.json if it exists
+  const goldenPath = join(__dirname, 'golden.json');
+  const GOLDEN = existsSync(goldenPath)
+    ? JSON.parse(readFileSync(goldenPath, 'utf8'))
+    : null;
+
+  for (const dot of dots) {
+    for (const mode of ['no-sw', 'sw']) {
+      const name = `DOT ${dot} [${mode}]`;
+      try {
+        const actual = await runPipeline(dot, mode);
+
+        if (actual.error) {
+          results.push({ name, pass: false, error: actual.error });
+          continue;
+        }
+
+        // If golden.json exists, check assertions
+        if (GOLDEN) {
+          const spec = GOLDEN[dot];
+          if (!spec) {
+            results.push({ name: `DOT ${dot}: no golden spec`, pass: false, error: 'Missing from golden.json' });
+            continue;
+          }
+          const expected = spec[mode];
+          if (!expected) { results.push({ name, pass: true, skipped: true }); continue; }
+
+          // Update name with carrier name
+          const fullName = `DOT ${dot} (${spec.name || dot}) [${mode}]`;
+
+          // Verdict check
+          assert(actual.verdict === expected.verdict,
+            `verdict: expected ${expected.verdict}, got ${actual.verdict}\n  reasons: ${JSON.stringify(actual.reasons)}\n  warnings: ${JSON.stringify(actual.warnings)}`);
+
+          // Key reasons check
+          if (expected.keyReasons) {
+            for (const kr of expected.keyReasons) {
+              const allText = [...actual.reasons, ...(actual.warnings || []), ...(actual.notes || [])].join(' | ');
+              assert(allText.toLowerCase().includes(kr.toLowerCase()),
+                `missing key reason "${kr}" in:\n  reasons: ${JSON.stringify(actual.reasons)}\n  warnings: ${JSON.stringify(actual.warnings)}\n  notes: ${JSON.stringify(actual.notes)}`);
+            }
+          }
+
+          // PDF must render
+          assert(actual.pdfOk, 'PDF generation failed');
+
+          results.push({ name: fullName, pass: true });
+        } else {
+          // No golden.json — just run and report (discovery mode)
+          results.push({ name, pass: true, verdict: actual.verdict, reasons: actual.reasons, warnings: actual.warnings, notes: actual.notes, pdfOk: actual.pdfOk });
+        }
+      } catch (e) {
+        results.push({ name, pass: false, error: e.message });
+      }
+    }
+  }
+
+  return results;
+}

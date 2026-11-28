@@ -1,0 +1,26 @@
+[
+  {
+    "docket_number": "MC1819411",
+    "usdot_number": "4573287",
+    "op_auth_type": "Motor Carrier of Property (Except Household Goods)",
+    "op_auth_status": "Active",
+    "reason": "GRANTED",
+    "status_change_date": "20260515"
+  },
+  {
+    "docket_number": "MC1819411",
+    "usdot_number": "4573287",
+    "op_auth_type": "Motor Carrier of Property (Except Household Goods)",
+    "op_auth_status": "Inactive",
+    "reason": "Involuntary Suspension - insurance cancellation effective; no active insurance meeting minimum coverage on file",
+    "status_change_date": "20260825"
+  },
+  {
+    "docket_number": "MC1819411",
+    "usdot_number": "4573287",
+    "op_auth_type": "Motor Carrier of Property (Except Household Goods)",
+    "op_auth_status": "Active",
+    "reason": "Reinstated",
+    "status_change_date": "20260911"
+  }
+]

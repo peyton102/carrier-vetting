@@ -1,0 +1,87 @@
+{
+  "content": {
+    "_links": {
+      "basics": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/1835635/basics"
+      },
+      "cargo carried": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/1835635/cargo-carried"
+      },
+      "operation classification": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/1835635/operation-classification"
+      },
+      "docket numbers": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/1835635/docket-numbers"
+      },
+      "carrier active-For-hire authority": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/1835635/authority"
+      },
+      "self": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/1835635"
+      }
+    },
+    "carrier": {
+      "allowedToOperate": "Y",
+      "bipdInsuranceOnFile": "1000",
+      "bipdInsuranceRequired": "Y",
+      "bipdRequiredAmount": "750",
+      "bondInsuranceOnFile": "0",
+      "bondInsuranceRequired": "u",
+      "brokerAuthorityStatus": "N",
+      "cargoInsuranceOnFile": "5",
+      "cargoInsuranceRequired": "u",
+      "carrierOperation": {
+        "carrierOperationCode": "A",
+        "carrierOperationDesc": "Interstate"
+      },
+      "censusTypeId": {
+        "censusType": "C",
+        "censusTypeDesc": "CARRIER",
+        "censusTypeId": 1
+      },
+      "commonAuthorityStatus": "A",
+      "contractAuthorityStatus": "N",
+      "crashTotal": 19,
+      "dbaName": "GLOBE LOGISTICS",
+      "dotNumber": 1835635,
+      "driverInsp": 238,
+      "driverOosInsp": 4,
+      "driverOosRate": 1.680672268907563,
+      "driverOosRateNationalAverage": "5.51",
+      "ein": 260162892,
+      "fatalCrash": 1,
+      "hazmatInsp": 1,
+      "hazmatOosInsp": 0,
+      "hazmatOosRate": 0,
+      "hazmatOosRateNationalAverage": "4.5",
+      "injCrash": 4,
+      "isPassengerCarrier": "N",
+      "issScore": null,
+      "legalName": "GLOBE LOGISTICS INC",
+      "mcs150Outdated": "N",
+      "oosDate": null,
+      "oosRateNationalAverageYear": "2009-2010",
+      "phyCity": "CALHOUN",
+      "phyCountry": "US",
+      "phyState": "TN",
+      "phyStreet": "4989 HIGHWAY 11 S",
+      "phyZipcode": "37309-5061",
+      "reviewDate": "2025-02-05",
+      "reviewType": "N",
+      "safetyRating": "S",
+      "safetyRatingDate": "2022-03-24",
+      "safetyReviewDate": "2025-02-05",
+      "safetyReviewType": "N",
+      "snapshotDate": null,
+      "statusCode": "A",
+      "totalDrivers": 155,
+      "totalPowerUnits": 155,
+      "towawayCrash": 14,
+      "vehicleInsp": 110,
+      "vehicleOosInsp": 23,
+      "vehicleOosRate": 20.90909090909091,
+      "vehicleOosRateNationalAverage": "20.72"
+    }
+  },
+  "retrievalDate": "2026-11-27T02:21:08.108+0000"
+}

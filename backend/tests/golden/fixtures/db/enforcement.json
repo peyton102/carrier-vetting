@@ -1,0 +1,26 @@
+{
+  "oos_orders": [
+    {
+      "dot_number": 4409898,
+      "oos_reason": "New Entrant Revoked",
+      "oos_date": "2026-10-25",
+      "rescind_date": null
+    }
+  ],
+  "safer_revocations": [],
+  "safer_revocation_notices": [],
+  "motus_suspensions": [],
+  "motus_suspension_notices": [
+    {
+      "dot_number": 4494929,
+      "order_type_desc": "Suspension - Failure to Pay",
+      "serve_date": "2026-11-22"
+    }
+  ],
+  "daily_load_status": [
+    { "table_name": "oos_orders", "last_verified_at": "2026-11-25T06:00:00Z" },
+    { "table_name": "motus_suspensions", "last_verified_at": "2026-11-25T06:00:00Z" },
+    { "table_name": "safer_revocations", "last_verified_at": "2026-11-25T06:00:00Z" },
+    { "table_name": "safer_revocation_notices", "last_verified_at": "2026-11-25T06:00:00Z" }
+  ]
+}

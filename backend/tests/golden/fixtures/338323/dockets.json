@@ -1,0 +1,16 @@
+{
+  "content": [
+    {
+      "docketNumber": 289028,
+      "docketNumberId": 152267,
+      "dotNumber": 338323,
+      "prefix": "MC"
+    }
+  ],
+  "retrievalDate": "2026-11-27T02:21:00.633+0000",
+  "_links": {
+    "self": {
+      "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/338323/mc-numbers"
+    }
+  }
+}

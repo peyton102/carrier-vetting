@@ -1,0 +1,26 @@
+[
+  {
+    "docket_number": "MC49729",
+    "usdot_number": "3050833",
+    "op_auth_type": "Motor Carrier of Property (Except Household Goods)",
+    "op_auth_status": "Active",
+    "reason": "GRANTED",
+    "status_change_date": "20171116"
+  },
+  {
+    "docket_number": "MC49729",
+    "usdot_number": "3050833",
+    "op_auth_type": "Broker of Property (Except Household Goods)",
+    "op_auth_status": "Inactive",
+    "reason": "Administrative status adjustment",
+    "status_change_date": "20260609"
+  },
+  {
+    "docket_number": "MC49729",
+    "usdot_number": "3050833",
+    "op_auth_type": "Broker of Property (Except Household Goods)",
+    "op_auth_status": "Inactive",
+    "reason": "Voluntary Suspension",
+    "status_change_date": "20260817"
+  }
+]

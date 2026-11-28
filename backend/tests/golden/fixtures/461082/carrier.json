@@ -1,0 +1,87 @@
+{
+  "content": {
+    "_links": {
+      "basics": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/461082/basics"
+      },
+      "cargo carried": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/461082/cargo-carried"
+      },
+      "operation classification": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/461082/operation-classification"
+      },
+      "docket numbers": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/461082/docket-numbers"
+      },
+      "carrier active-For-hire authority": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/461082/authority"
+      },
+      "self": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/461082"
+      }
+    },
+    "carrier": {
+      "allowedToOperate": "Y",
+      "bipdInsuranceOnFile": "1000",
+      "bipdInsuranceRequired": "Y",
+      "bipdRequiredAmount": "750",
+      "bondInsuranceOnFile": "0",
+      "bondInsuranceRequired": "Y",
+      "brokerAuthorityStatus": "I",
+      "cargoInsuranceOnFile": "5",
+      "cargoInsuranceRequired": "u",
+      "carrierOperation": {
+        "carrierOperationCode": "A",
+        "carrierOperationDesc": "Interstate"
+      },
+      "censusTypeId": {
+        "censusType": "C",
+        "censusTypeDesc": "CARRIER",
+        "censusTypeId": 1
+      },
+      "commonAuthorityStatus": "A",
+      "contractAuthorityStatus": "A",
+      "crashTotal": 11,
+      "dbaName": null,
+      "dotNumber": 461082,
+      "driverInsp": 186,
+      "driverOosInsp": 3,
+      "driverOosRate": 1.6129032258064515,
+      "driverOosRateNationalAverage": "5.51",
+      "ein": 411792127,
+      "fatalCrash": 0,
+      "hazmatInsp": 4,
+      "hazmatOosInsp": 0,
+      "hazmatOosRate": 0,
+      "hazmatOosRateNationalAverage": "4.5",
+      "injCrash": 4,
+      "isPassengerCarrier": "N",
+      "issScore": null,
+      "legalName": "FREERKSEN TRUCKING INC",
+      "mcs150Outdated": "N",
+      "oosDate": null,
+      "oosRateNationalAverageYear": "2009-2010",
+      "phyCity": "DODGE CENTER",
+      "phyCountry": "US",
+      "phyState": "MN",
+      "phyStreet": "9 3RD AVENUE SW",
+      "phyZipcode": "55927",
+      "reviewDate": "2015-11-19",
+      "reviewType": "N",
+      "safetyRating": "S",
+      "safetyRatingDate": "2010-02-05",
+      "safetyReviewDate": "2015-11-19",
+      "safetyReviewType": "N",
+      "snapshotDate": null,
+      "statusCode": "A",
+      "totalDrivers": 98,
+      "totalPowerUnits": 101,
+      "towawayCrash": 7,
+      "vehicleInsp": 85,
+      "vehicleOosInsp": 24,
+      "vehicleOosRate": 28.235294117647058,
+      "vehicleOosRateNationalAverage": "20.72"
+    }
+  },
+  "retrievalDate": "2026-11-27T02:21:19.434+0000"
+}

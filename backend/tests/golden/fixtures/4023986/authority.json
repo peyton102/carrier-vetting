@@ -1,0 +1,26 @@
+{
+  "content": [
+    {
+      "carrierAuthority": {
+        "applicantID": 1615782,
+        "authority": "N",
+        "authorizedForBroker": "N",
+        "authorizedForHouseholdGoods": "N",
+        "authorizedForPassenger": "N",
+        "authorizedForProperty": "Y",
+        "brokerAuthorityStatus": "N",
+        "commonAuthorityStatus": "A",
+        "contractAuthorityStatus": "N",
+        "docketNumber": 1518530,
+        "dotNumber": 4023986,
+        "prefix": "MC"
+      },
+      "_links": {
+        "self": {
+          "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/4023986/authority/1615782"
+        }
+      }
+    }
+  ],
+  "retrievalDate": "2026-11-27T02:21:11.727+0000"
+}

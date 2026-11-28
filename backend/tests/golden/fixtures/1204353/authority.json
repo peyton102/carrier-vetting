@@ -1,0 +1,26 @@
+{
+  "content": [
+    {
+      "carrierAuthority": {
+        "applicantID": 393844,
+        "authority": "N",
+        "authorizedForBroker": "N",
+        "authorizedForHouseholdGoods": "N",
+        "authorizedForPassenger": "N",
+        "authorizedForProperty": "Y",
+        "brokerAuthorityStatus": "N",
+        "commonAuthorityStatus": "A",
+        "contractAuthorityStatus": "N",
+        "docketNumber": 480686,
+        "dotNumber": 1204353,
+        "prefix": "MC"
+      },
+      "_links": {
+        "self": {
+          "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/1204353/authority/393844"
+        }
+      }
+    }
+  ],
+  "retrievalDate": "2026-11-27T02:21:00.693+0000"
+}

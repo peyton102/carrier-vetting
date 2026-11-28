@@ -1,0 +1,18 @@
+[
+  {
+    "docket_number": "MC207424",
+    "usdot_number": "461082",
+    "op_auth_type": "Broker of Property (Except Household Goods)",
+    "op_auth_status": "Inactive",
+    "reason": "GRANTED",
+    "status_change_date": "19900521"
+  },
+  {
+    "docket_number": "MC207424",
+    "usdot_number": "461082",
+    "op_auth_type": "Motor Carrier of Property (Except Household Goods)",
+    "op_auth_status": "Active",
+    "reason": "GRANTED",
+    "status_change_date": "19910326"
+  }
+]

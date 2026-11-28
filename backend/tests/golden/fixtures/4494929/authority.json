@@ -1,0 +1,26 @@
+{
+  "content": [
+    {
+      "carrierAuthority": {
+        "applicantID": 1886107,
+        "authority": "N",
+        "authorizedForBroker": "N",
+        "authorizedForHouseholdGoods": "N",
+        "authorizedForPassenger": "N",
+        "authorizedForProperty": "Y",
+        "brokerAuthorityStatus": "N",
+        "commonAuthorityStatus": "A",
+        "contractAuthorityStatus": "N",
+        "docketNumber": 1777403,
+        "dotNumber": 4494929,
+        "prefix": "MC"
+      },
+      "_links": {
+        "self": {
+          "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/4494929/authority/1886107"
+        }
+      }
+    }
+  ],
+  "retrievalDate": "2026-11-27T02:21:15.798+0000"
+}

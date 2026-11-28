@@ -6,7 +6,9 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "test": "node tests/run_tests.js",
-    "test:rules": "node tests/run_tests.js --rules-only"
+    "test:rules": "node tests/run_tests.js --rules-only",
+    "test:golden": "node tests/run_tests.js --golden-only",
+    "golden:discover": "node tests/golden/discover.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",

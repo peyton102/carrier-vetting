@@ -1,0 +1,26 @@
+{
+  "content": [
+    {
+      "carrierAuthority": {
+        "applicantID": 659394,
+        "authority": "N",
+        "authorizedForBroker": "N",
+        "authorizedForHouseholdGoods": "N",
+        "authorizedForPassenger": "N",
+        "authorizedForProperty": "Y",
+        "brokerAuthorityStatus": "N",
+        "commonAuthorityStatus": "N",
+        "contractAuthorityStatus": "A",
+        "docketNumber": 742283,
+        "dotNumber": 2123265,
+        "prefix": "MC"
+      },
+      "_links": {
+        "self": {
+          "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/2123265/authority/659394"
+        }
+      }
+    }
+  ],
+  "retrievalDate": "2026-11-27T02:21:19.420+0000"
+}

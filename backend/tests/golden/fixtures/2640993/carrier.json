@@ -1,0 +1,87 @@
+{
+  "content": {
+    "_links": {
+      "basics": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/2640993/basics"
+      },
+      "cargo carried": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/2640993/cargo-carried"
+      },
+      "operation classification": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/2640993/operation-classification"
+      },
+      "docket numbers": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/2640993/docket-numbers"
+      },
+      "carrier active-For-hire authority": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/2640993/authority"
+      },
+      "self": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/2640993"
+      }
+    },
+    "carrier": {
+      "allowedToOperate": "Y",
+      "bipdInsuranceOnFile": "1000",
+      "bipdInsuranceRequired": "Y",
+      "bipdRequiredAmount": "1000",
+      "bondInsuranceOnFile": "0",
+      "bondInsuranceRequired": "u",
+      "brokerAuthorityStatus": "N",
+      "cargoInsuranceOnFile": "0",
+      "cargoInsuranceRequired": "u",
+      "carrierOperation": {
+        "carrierOperationCode": "A",
+        "carrierOperationDesc": "Interstate"
+      },
+      "censusTypeId": {
+        "censusType": "C",
+        "censusTypeDesc": "CARRIER",
+        "censusTypeId": 1
+      },
+      "commonAuthorityStatus": "A",
+      "contractAuthorityStatus": "N",
+      "crashTotal": 2,
+      "dbaName": null,
+      "dotNumber": 2640993,
+      "driverInsp": 56,
+      "driverOosInsp": 4,
+      "driverOosRate": 7.142857142857143,
+      "driverOosRateNationalAverage": "5.51",
+      "ein": 871916897,
+      "fatalCrash": 0,
+      "hazmatInsp": 0,
+      "hazmatOosInsp": 0,
+      "hazmatOosRate": 0,
+      "hazmatOosRateNationalAverage": "4.5",
+      "injCrash": 0,
+      "isPassengerCarrier": "N",
+      "issScore": null,
+      "legalName": "GULLY TRANSPORT LLC",
+      "mcs150Outdated": "N",
+      "oosDate": null,
+      "oosRateNationalAverageYear": "2009-2010",
+      "phyCity": "KENOSHA",
+      "phyCountry": "US",
+      "phyState": "WI",
+      "phyStreet": "6021 56TH AVE STE 113",
+      "phyZipcode": "53142-3087",
+      "reviewDate": null,
+      "reviewType": null,
+      "safetyRating": null,
+      "safetyRatingDate": null,
+      "safetyReviewDate": null,
+      "safetyReviewType": null,
+      "snapshotDate": null,
+      "statusCode": "A",
+      "totalDrivers": 63,
+      "totalPowerUnits": 60,
+      "towawayCrash": 2,
+      "vehicleInsp": 33,
+      "vehicleOosInsp": 9,
+      "vehicleOosRate": 27.272727272727273,
+      "vehicleOosRateNationalAverage": "20.72"
+    }
+  },
+  "retrievalDate": "2026-11-27T02:20:56.183+0000"
+}

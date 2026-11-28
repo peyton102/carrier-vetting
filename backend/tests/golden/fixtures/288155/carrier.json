@@ -1,0 +1,87 @@
+{
+  "content": {
+    "_links": {
+      "basics": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/288155/basics"
+      },
+      "cargo carried": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/288155/cargo-carried"
+      },
+      "operation classification": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/288155/operation-classification"
+      },
+      "docket numbers": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/288155/docket-numbers"
+      },
+      "carrier active-For-hire authority": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/288155/authority"
+      },
+      "self": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/288155"
+      }
+    },
+    "carrier": {
+      "allowedToOperate": "Y",
+      "bipdInsuranceOnFile": "1000",
+      "bipdInsuranceRequired": "Y",
+      "bipdRequiredAmount": "1000",
+      "bondInsuranceOnFile": "0",
+      "bondInsuranceRequired": "Y",
+      "brokerAuthorityStatus": "N",
+      "cargoInsuranceOnFile": "0",
+      "cargoInsuranceRequired": "u",
+      "carrierOperation": {
+        "carrierOperationCode": "A",
+        "carrierOperationDesc": "Interstate"
+      },
+      "censusTypeId": {
+        "censusType": "C",
+        "censusTypeDesc": "CARRIER",
+        "censusTypeId": 1
+      },
+      "commonAuthorityStatus": "A",
+      "contractAuthorityStatus": "A",
+      "crashTotal": 14,
+      "dbaName": null,
+      "dotNumber": 288155,
+      "driverInsp": 220,
+      "driverOosInsp": 1,
+      "driverOosRate": 0.45454545454545453,
+      "driverOosRateNationalAverage": "5.51",
+      "ein": 222456676,
+      "fatalCrash": 0,
+      "hazmatInsp": 12,
+      "hazmatOosInsp": 1,
+      "hazmatOosRate": 8.333333333333334,
+      "hazmatOosRateNationalAverage": "4.5",
+      "injCrash": 4,
+      "isPassengerCarrier": "N",
+      "issScore": null,
+      "legalName": "DAYBREAK EXPRESS INC",
+      "mcs150Outdated": "N",
+      "oosDate": null,
+      "oosRateNationalAverageYear": "2009-2010",
+      "phyCity": "NEWARK",
+      "phyCountry": "US",
+      "phyState": "NJ",
+      "phyStreet": "500 AVENUE P",
+      "phyZipcode": "07105-4802",
+      "reviewDate": "2025-03-18",
+      "reviewType": "N",
+      "safetyRating": "S",
+      "safetyRatingDate": "2010-01-28",
+      "safetyReviewDate": "2025-03-18",
+      "safetyReviewType": "N",
+      "snapshotDate": null,
+      "statusCode": "A",
+      "totalDrivers": 176,
+      "totalPowerUnits": 174,
+      "towawayCrash": 10,
+      "vehicleInsp": 136,
+      "vehicleOosInsp": 29,
+      "vehicleOosRate": 21.323529411764707,
+      "vehicleOosRateNationalAverage": "20.72"
+    }
+  },
+  "retrievalDate": "2026-11-27T02:21:19.424+0000"
+}

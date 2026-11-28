@@ -1,0 +1,90 @@
+{
+  "content": {
+    "_links": {
+      "basics": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/4409898/basics"
+      },
+      "cargo carried": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/4409898/cargo-carried"
+      },
+      "operation classification": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/4409898/operation-classification"
+      },
+      "docket numbers": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/4409898/docket-numbers"
+      },
+      "carrier active-For-hire authority": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/4409898/authority"
+      },
+      "carrier out-of-service orders": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/4409898/oos"
+      },
+      "self": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/4409898"
+      }
+    },
+    "carrier": {
+      "allowedToOperate": "N",
+      "bipdInsuranceOnFile": "1000",
+      "bipdInsuranceRequired": "Y",
+      "bipdRequiredAmount": "1000",
+      "bondInsuranceOnFile": "0",
+      "bondInsuranceRequired": "u",
+      "brokerAuthorityStatus": "N",
+      "cargoInsuranceOnFile": "0",
+      "cargoInsuranceRequired": "u",
+      "carrierOperation": {
+        "carrierOperationCode": "A",
+        "carrierOperationDesc": "Interstate"
+      },
+      "censusTypeId": {
+        "censusType": "C",
+        "censusTypeDesc": "CARRIER",
+        "censusTypeId": 1
+      },
+      "commonAuthorityStatus": "A",
+      "contractAuthorityStatus": "N",
+      "crashTotal": 0,
+      "dbaName": null,
+      "dotNumber": 4409898,
+      "driverInsp": 0,
+      "driverOosInsp": 0,
+      "driverOosRate": 0,
+      "driverOosRateNationalAverage": "5.51",
+      "ein": 392144827,
+      "fatalCrash": 0,
+      "hazmatInsp": 0,
+      "hazmatOosInsp": 0,
+      "hazmatOosRate": 0,
+      "hazmatOosRateNationalAverage": "4.5",
+      "injCrash": 0,
+      "isPassengerCarrier": "N",
+      "issScore": null,
+      "legalName": "ALIDADE EXPRESS INC",
+      "mcs150Outdated": "N",
+      "oosDate": "2026-10-25",
+      "oosRateNationalAverageYear": "2009-2010",
+      "phyCity": "BEACHWOOD",
+      "phyCountry": "US",
+      "phyState": "OH",
+      "phyStreet": "23533 MERCANTILE RD STE 103",
+      "phyZipcode": "44122",
+      "reviewDate": null,
+      "reviewType": null,
+      "safetyRating": null,
+      "safetyRatingDate": null,
+      "safetyReviewDate": null,
+      "safetyReviewType": null,
+      "snapshotDate": null,
+      "statusCode": "A",
+      "totalDrivers": 6,
+      "totalPowerUnits": 6,
+      "towawayCrash": 0,
+      "vehicleInsp": 0,
+      "vehicleOosInsp": 0,
+      "vehicleOosRate": 0,
+      "vehicleOosRateNationalAverage": "20.72"
+    }
+  },
+  "retrievalDate": "2026-11-27T02:21:04.481+0000"
+}

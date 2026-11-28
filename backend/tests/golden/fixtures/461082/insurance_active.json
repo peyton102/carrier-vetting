@@ -1,0 +1,16 @@
+[
+  {
+    "insurance_company_name": "Arch Insurance Company",
+    "policy_no": "ZACAT9254008",
+    "effective_date": "20260801",
+    "trans_date": "20260727",
+    "ins_form_code": "BMC-91X"
+  },
+  {
+    "insurance_company_name": "Arch Insurance Company",
+    "policy_no": "ZACAT9254007",
+    "effective_date": "20250801",
+    "trans_date": "20250725",
+    "ins_form_code": "BMC-91X"
+  }
+]
