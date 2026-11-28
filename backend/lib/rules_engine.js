@@ -404,7 +404,7 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
   // Self-enforcement: surface carrier's own enforcement records from DB
   if (Array.isArray(d.selfEnforcement)) {
     for (const r of d.selfEnforcement) {
-      const datePart = r.date ? ` (${r.date})` : '';
+      const datePart = r.date ? ` (${fmtDate(r.date)})` : '';
       if (r.type === 'oos' && r.stillActive) {
         // Already covered by activeFederalOOS above — add detail as note
         notes.push(`OOS order detail: ${r.description}${datePart}`);
@@ -418,7 +418,7 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
         notes.push(`Revocation notice: ${r.description}`);
       } else if (r.type === 'suspension_notice') {
         const serveDate = r.description.match(/served (\S+)/)?.[1] ?? '';
-        const servePart = serveDate ? ` served ${serveDate}` : '';
+        const servePart = serveDate ? ` served ${fmtDate(serveDate)}` : '';
         yellow.push(`Authority suspension notice${servePart}, verify before booking`);
       } else if (r.type === 'lapsed_bipd') {
         // Covered by insurance cancellation checks — just note it

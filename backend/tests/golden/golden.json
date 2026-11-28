@@ -93,7 +93,7 @@
   "4409898": {
     "name": "ALIDADE EXPRESS INC",
     "no-sw": { "verdict": "REJECT", "keyReasons": ["Not Authorized", "active federal Out-of-Service order", "Ghost-carrier pattern"] },
-    "sw":    { "verdict": "REJECT", "keyReasons": ["Not Authorized", "active federal Out-of-Service order", "Ghost-carrier pattern"] }
+    "sw":    { "verdict": "REJECT", "keyReasons": ["Not Authorized", "active federal Out-of-Service order", "Ghost-carrier pattern"], "fieldSources": { "authorityStatus": "fmcsa" }, "pdfContains": ["Not Authorized (FMCSA)"], "pdfNotContains": ["Not Authorized (SW)", "EDITED by dispatcher"] }
   },
   "4494929": {
     "name": "KARELIA FREIGHT LLC",

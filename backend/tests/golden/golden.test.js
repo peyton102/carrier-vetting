@@ -3,14 +3,15 @@
 //
 // npm run test:golden
 
-import { readFileSync, readdirSync, existsSync } from 'fs';
+import { readFileSync, readdirSync, existsSync, writeFileSync, unlinkSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { execSync } from 'child_process';
 import { XMLParser } from 'fast-xml-parser';
 
 import { fmcsaDotLookup, fetchSocrataGrantDate } from '../../routes/fmcsa.js';
 import { fetchInsuranceHistory } from '../../routes/insurance.js';
-import { mergeResults, applyToSubmission } from '../../lib/lookup_merge.js';
+import { mergeResults, applyToSubmission, detectEdits } from '../../lib/lookup_merge.js';
 import { runVettingRules, DEFAULT_SETTINGS } from '../../lib/rules_engine.js';
 import { generateVettingPDF } from '../../lib/pdf_generator.js';
 import { rowToCfg } from '../../lib/settings.js';
@@ -499,22 +500,33 @@ async function runPipeline(dot, mode) {
       serverFields.nationalAvgOosCached = OOS_AVERAGES;
     }
 
-    // 8. Inject no-SW autoLiability fallback (same as lookup.js section 5)
+    // 8. Inject server-side overrides (same as lookup.js section 5)
+    // 8a. No-SW autoLiability fallback
     if (swNotConnected && !fmcsaCannotVerify && fmcsa && autoFilled.autoLiability) {
       fmcsa.autoLiability = autoFilled.autoLiability.value;
       if (!fmcsa.filledFields?.includes('autoLiability')) {
         fmcsa.filledFields = [...(fmcsa.filledFields ?? []), 'autoLiability'];
       }
     }
+    // 8b. Authority precedence: patch SW response when FMCSA wins
+    if (sw && autoFilled.authorityStatus && fieldSources.authorityStatus === 'fmcsa') {
+      const swAuth = String(sw.authorityStatus ?? '').toLowerCase();
+      if (swAuth.startsWith('active')) {
+        sw.authorityStatus = autoFilled.authorityStatus.value;
+      }
+    }
 
     // 9. Build carrier data via applyToSubmission
     // Fixed dispatcher inputs: phone = FMCSA phone, email = FMCSA email, drug/alcohol = "No"
+    // Browser receives auto_filled values (after section 8 patches) so it shows correct data.
     const browserData = {};
     for (const [k, v] of Object.entries(autoFilled)) {
       browserData[k] = v.value;
     }
-    // Fixed inputs
-    browserData.drugAlcoholViolation = false;
+    // Fixed inputs — only set drugAlcohol when SW didn't auto-fill it
+    if (!autoFilled.drugAlcoholViolation) {
+      browserData.drugAlcoholViolation = false;
+    }
     if (!browserData.dispatcherPhone && fmcsa?.phone) browserData.dispatcherPhone = fmcsa.phone;
     if (!browserData.dispatcherEmail && fmcsa?.email) browserData.dispatcherEmail = fmcsa.email;
 
@@ -524,8 +536,9 @@ async function runPipeline(dot, mode) {
     // 10. Run rules with precision-transportation settings
     const result = runVettingRules(carrierData, CFG);
 
-    // 11. PDF sanity check
+    // 11. PDF sanity check + text extraction for content assertions
     let pdfOk = false;
+    let pdfText = '';
     try {
       const buf = await generateVettingPDF({
         carrierData,
@@ -545,9 +558,22 @@ async function runPipeline(dot, mode) {
         reissued:     false,
       });
       pdfOk = Buffer.isBuffer(buf) && buf.length > 500 && buf.slice(0, 4).toString() === '%PDF';
+
+      // Extract PDF text via pdftotext for content assertions
+      if (pdfOk) {
+        const tmpPath = join(__dirname, `_tmp_${dot}_${mode}.pdf`);
+        try {
+          writeFileSync(tmpPath, buf);
+          pdfText = execSync(`pdftotext "${tmpPath}" -`, { encoding: 'utf8', timeout: 5000 });
+        } catch { /* pdftotext not available — skip text assertions */ }
+        try { unlinkSync(tmpPath); } catch {}
+      }
     } catch (e) {
       console.error(`[GOLDEN] PDF failed for DOT ${dot} (${mode}): ${e.message}`);
     }
+
+    // 12. Edit detection — golden inputs are fixed, so there should be zero edits
+    const edits = detectEdits(autoFilled, browserData);
 
     return {
       verdict:    result.verdict,
@@ -556,6 +582,9 @@ async function runPipeline(dot, mode) {
       warnings:   result.warnings,
       notes:      result.notes,
       pdfOk,
+      pdfText,
+      edits,
+      fieldSources,
       carrierName: carrierData.carrierName || fmcsa?.carrierName || '',
     };
   } finally {
@@ -618,6 +647,33 @@ export default async function goldenTests() {
 
           // PDF must render
           assert(actual.pdfOk, 'PDF generation failed');
+
+          // No false edits — golden inputs are fixed from autoFilled, so detectEdits must be empty
+          const editKeys = Object.keys(actual.edits || {});
+          assert(editKeys.length === 0,
+            `false dispatcher edit detected: ${editKeys.join(', ')} → ${JSON.stringify(actual.edits)}`);
+
+          // Per-DOT fieldSources assertions (regression guards)
+          if (expected.fieldSources) {
+            for (const [field, expectedSrc] of Object.entries(expected.fieldSources)) {
+              assert(actual.fieldSources[field] === expectedSrc,
+                `fieldSources.${field}: expected '${expectedSrc}', got '${actual.fieldSources[field]}'`);
+            }
+          }
+
+          // PDF text assertions (requires pdftotext on PATH)
+          if (expected.pdfContains && actual.pdfText) {
+            for (const needle of expected.pdfContains) {
+              assert(actual.pdfText.includes(needle),
+                `PDF text missing "${needle}"`);
+            }
+          }
+          if (expected.pdfNotContains && actual.pdfText) {
+            for (const needle of expected.pdfNotContains) {
+              assert(!actual.pdfText.includes(needle),
+                `PDF text must NOT contain "${needle}" but it does`);
+            }
+          }
 
           results.push({ name: fullName, pass: true });
         } else {

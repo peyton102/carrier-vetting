@@ -207,14 +207,25 @@ router.post('/', requireActive, async (req, res, next) => {
       if (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) throw insertErr;
     }
 
-    // ── 5. Inject no-SW fallback values into fmcsa for the frontend ───────────
-    // The server's mergeResults auto-fills autoLiability from QCMobile for no-SW
-    // tenants, but the frontend only reads fmcsa.filledFields. Without this,
-    // the form stays blank and detectEdits flags the value as a dispatcher edit.
+    // ── 5. Inject server-side overrides into raw responses for the frontend ────
+    // The frontend applies raw fmcsa/sw fields to form inputs. When mergeResults
+    // overrides a value (e.g. FMCSA wins over SW), patch the raw response so the
+    // frontend displays the same value and detectEdits doesn't flag a false edit.
+
+    // 5a. No-SW autoLiability fallback (NF9)
     if (swNotConnected && !fmcsaCannotVerify && fmcsa && autoFilled.autoLiability) {
       fmcsa.autoLiability = autoFilled.autoLiability.value;
       if (!fmcsa.filledFields?.includes('autoLiability')) {
         fmcsa.filledFields = [...(fmcsa.filledFields ?? []), 'autoLiability'];
+      }
+    }
+
+    // 5b. Authority precedence: when FMCSA's non-active status wins over SW's
+    // active status, patch the SW response so the frontend shows the correct value.
+    if (sw && autoFilled.authorityStatus && fieldSources.authorityStatus === 'fmcsa') {
+      const swAuth = String(sw.authorityStatus ?? '').toLowerCase();
+      if (swAuth.startsWith('active')) {
+        sw.authorityStatus = autoFilled.authorityStatus.value;
       }
     }
 
