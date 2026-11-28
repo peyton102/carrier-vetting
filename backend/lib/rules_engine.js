@@ -401,6 +401,32 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
     red.push('Carrier has an active federal Out-of-Service order');
   }
 
+  // Self-enforcement: surface carrier's own enforcement records from DB
+  if (Array.isArray(d.selfEnforcement)) {
+    for (const r of d.selfEnforcement) {
+      const datePart = r.date ? ` (${r.date})` : '';
+      if (r.type === 'oos' && r.stillActive) {
+        // Already covered by activeFederalOOS above — add detail as note
+        notes.push(`OOS order detail: ${r.description}${datePart}`);
+      } else if (r.type === 'oos' && !r.stillActive) {
+        notes.push(`Prior OOS order (rescinded): ${r.description}${datePart}`);
+      } else if (r.type === 'revocation') {
+        yellow.push(`FMCSA involuntary revocation: ${r.description}${datePart}`);
+      } else if (r.type === 'suspension') {
+        yellow.push(`Motus involuntary suspension: ${r.description}${datePart}`);
+      } else if (r.type === 'revocation_notice') {
+        notes.push(`Revocation notice: ${r.description}`);
+      } else if (r.type === 'suspension_notice') {
+        const serveDate = r.description.match(/served (\S+)/)?.[1] ?? '';
+        const servePart = serveDate ? ` served ${serveDate}` : '';
+        yellow.push(`Authority suspension notice${servePart}, verify before booking`);
+      } else if (r.type === 'lapsed_bipd') {
+        // Covered by insurance cancellation checks — just note it
+        notes.push(`Enforcement DB: ${r.description}${datePart}`);
+      }
+    }
+  }
+
   // Ghost-carrier pattern — applies to ALL carriers regardless of rated status.
   // Fires only when BOTH vehicle AND driver inspection counts are known and both
   // are 0. A carrier with driver inspections but 0 vehicle inspections is operating

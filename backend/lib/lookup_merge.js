@@ -55,6 +55,7 @@ export const COMPLEX_AUTO_FIELDS = new Set([
   'fmcsaChameleonMatches', 'fmcsaContactChange',
   'crashes24mo',          // object { count, fatal, injury, tow, items } — must NOT be stringified
   'insuranceTimeline',    // array of { date, company, formCode, policyNo }
+  'selfEnforcement',      // array of carrier's own OOS/revocation/suspension/lapsed records
 ]);
 
 const DATE_FIELDS = new Set([
@@ -200,6 +201,15 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
       if (useSafer && field === 'inspections24mo') {
         const saferInsp = autoFilled.inspections24mo?.value;
         if (saferInsp != null && saferInsp !== '') continue;
+      }
+      // Authority status: inactive/not-authorized from ANY source must win.
+      // SW active must not override FMCSA's stricter non-active status.
+      if (field === 'authorityStatus') {
+        const existing = autoFilled.authorityStatus?.value?.toLowerCase() ?? '';
+        const isExistingBad = ['inactive', 'suspended', 'revoked', 'not authorized', 'revocation pending'].includes(existing);
+        const swVal = String(sw[field] ?? '').toLowerCase();
+        const isSwActive = swVal.startsWith('active');
+        if (isExistingBad && isSwActive) continue;  // keep stricter FMCSA value
       }
       const val = sw[field];
       if (val !== '' && val != null && val !== false) {
@@ -385,6 +395,15 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
       }
       if (chameleon.enforcementTablesLoadedAt) {
         setScalar('fmcsaEnforcementLoadedAt', chameleon.enforcementTablesLoadedAt, 'chameleon', 'FMCSA');
+      }
+      // Self-enforcement: carrier's own OOS orders, revocations, suspensions from DB
+      if (Array.isArray(chameleon.selfEnforcement)) {
+        setComplex('selfEnforcement', chameleon.selfEnforcement);
+        // If any active OOS order found, override activeFederalOOS to true
+        const hasActiveOOS = chameleon.selfEnforcement.some(r => r.type === 'oos' && r.stillActive);
+        if (hasActiveOOS) {
+          setScalar('activeFederalOOS', true, 'chameleon', 'FMCSA enforcement DB');
+        }
       }
     } else {
       setComplex('fmcsaChameleonMatches', null);

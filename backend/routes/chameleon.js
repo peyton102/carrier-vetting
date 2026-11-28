@@ -41,7 +41,7 @@ const SHARED_SERVICE_THRESHOLD = 5;  // >5 sharing same value → shared service
 
 // Increment when the cache result shape changes (new fields added/removed) so stale
 // cache entries are automatically invalidated rather than served with missing fields.
-const CACHE_VERSION = '2';
+const CACHE_VERSION = '3';
 
 function ms(start) { return `${Date.now() - start}ms`; }
 
@@ -555,10 +555,11 @@ async function _chameleonCore(dot, tenantSlug, supabase, cfg) {
       }
     }
 
-    // Check all unique linked carriers in parallel
-    const badReasonsAll = await Promise.all(
-      toCheck.map(({ linkedDot, row }) => getBadReasons(linkedDot, row, supabase))
-    );
+    // Check all unique linked carriers + carrier's own enforcement in parallel
+    const [selfEnforcement, ...badReasonsAll] = await Promise.all([
+      getBadReasons(dot, self, supabase),
+      ...toCheck.map(({ linkedDot, row }) => getBadReasons(linkedDot, row, supabase)),
+    ]);
     for (let i = 0; i < toCheck.length; i++) {
       const { linkedDot, row, s } = toCheck[i];
       const badReasons = badReasonsAll[i];
@@ -581,11 +582,11 @@ async function _chameleonCore(dot, tenantSlug, supabase, cfg) {
     const fmcsaRegisteredEmail = self.email_address || null;
     supabase.from('chameleon_cache')
       .upsert({ dot_number: dot, pulled_at: pulledAt,
-                result: { cacheVersion: CACHE_VERSION, notReviewed: false, matches, enforcementTablesLoadedAt, fmcsaRegisteredEmail, contactChange } },
+                result: { cacheVersion: CACHE_VERSION, notReviewed: false, matches, selfEnforcement, enforcementTablesLoadedAt, fmcsaRegisteredEmail, contactChange } },
                { onConflict: 'dot_number' })
       .then(({ error }) => { if (error) console.warn('[CHAMELEON] Cache write failed:', error.message); })
       .catch(e => console.warn('[CHAMELEON] Cache write exception:', e.message));
-    return { notReviewed: false, matches, pulledAt, enforcementTablesLoadedAt, fmcsaRegisteredEmail, contactChange };
+    return { notReviewed: false, matches, selfEnforcement, pulledAt, enforcementTablesLoadedAt, fmcsaRegisteredEmail, contactChange };
 
   } catch (e) {
     console.error('[CHAMELEON] error for DOT', dot, ':', e.message);

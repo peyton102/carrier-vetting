@@ -2509,6 +2509,50 @@ export async function runAll() {
       `label must be SaferWatch, got ${autoFilled.autoLiability?.sourceLabel}`);
   }));
 
+  // NF8b. Authority precedence: FMCSA "Not Authorized" must NOT be overridden by SW "Active-Common"
+  results.push(await t('mergeResults: FMCSA Not Authorized preserved when SW says Active-Common', () => {
+    const fmcsa = {
+      filledFields: ['carrierName', 'authorityStatus', 'activeFederalOOS', 'hasBrokerAuthority'],
+      carrierName: 'OOS Carrier', authorityStatus: 'Not Authorized',
+      activeFederalOOS: false, hasBrokerAuthority: false,
+      saferData: null, saferSnapshotDate: null,
+    };
+    const sw = { ok: true, filledFields: ['authorityStatus', 'authorityGrantDate'], authorityStatus: 'Active-Common', authorityGrantDate: '2025-07-31' };
+    const { autoFilled } = mergeResults({ fmcsa, sw, insurance: null, chameleon: null, swNotConnected: false });
+    assert(autoFilled.authorityStatus?.value === 'Not Authorized',
+      `authorityStatus must stay 'Not Authorized', got '${autoFilled.authorityStatus?.value}'`);
+  }));
+
+  // NF8c. Authority precedence: SW "Inactive" must override FMCSA "Active-Common"
+  results.push(await t('mergeResults: SW Inactive overrides FMCSA Active-Common', () => {
+    const fmcsa = {
+      filledFields: ['carrierName', 'authorityStatus', 'activeFederalOOS', 'hasBrokerAuthority'],
+      carrierName: 'Normal Carrier', authorityStatus: 'Active-Common',
+      activeFederalOOS: false, hasBrokerAuthority: false,
+      saferData: null, saferSnapshotDate: null,
+    };
+    const sw = { ok: true, filledFields: ['authorityStatus'], authorityStatus: 'Inactive' };
+    const { autoFilled } = mergeResults({ fmcsa, sw, insurance: null, chameleon: null, swNotConnected: false });
+    assert(autoFilled.authorityStatus?.value === 'Inactive',
+      `authorityStatus must be 'Inactive' from SW, got '${autoFilled.authorityStatus?.value}'`);
+  }));
+
+  // NF8d. Suspension notice → HOLD reason, not just a note
+  results.push(await t('rules: suspension notice from selfEnforcement → HOLD reason', () => {
+    const d = {
+      ...CLEAN,
+      selfEnforcement: [
+        { type: 'suspension_notice', description: 'Suspension notice served 2026-11-22 — no effective date on record', date: null, rescindDate: null, stillActive: false, eventDate: null },
+      ],
+    };
+    const r = runVettingRules(d, DEFAULT_SETTINGS);
+    const allReasons = [...r.reasons, ...(r.warnings || [])];
+    assert(allReasons.some(s => s.includes('suspension notice') && s.includes('verify before booking')),
+      `expected suspension notice HOLD reason, got: ${JSON.stringify(allReasons)}`);
+    assert(!r.notes?.some(s => s.includes('Suspension notice')),
+      `suspension notice must NOT be in notes, got: ${JSON.stringify(r.notes)}`);
+  }));
+
   // NF9. detectEdits: browser submits the same autoLiability as server auto-filled → no edit flagged
   results.push(await t('detectEdits: no-SW autoLiability not flagged as dispatcher edit', () => {
     const fmcsa = {
