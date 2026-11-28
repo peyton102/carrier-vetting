@@ -500,33 +500,33 @@ async function runPipeline(dot, mode) {
       serverFields.nationalAvgOosCached = OOS_AVERAGES;
     }
 
-    // 8. Inject server-side overrides (same as lookup.js section 5)
-    // 8a. No-SW autoLiability fallback
-    if (swNotConnected && !fmcsaCannotVerify && fmcsa && autoFilled.autoLiability) {
-      fmcsa.autoLiability = autoFilled.autoLiability.value;
-      if (!fmcsa.filledFields?.includes('autoLiability')) {
-        fmcsa.filledFields = [...(fmcsa.filledFields ?? []), 'autoLiability'];
-      }
-    }
-    // 8b. Authority precedence: patch SW response when FMCSA wins
-    if (sw && autoFilled.authorityStatus && fieldSources.authorityStatus === 'fmcsa') {
-      const swAuth = String(sw.authorityStatus ?? '').toLowerCase();
-      if (swAuth.startsWith('active')) {
-        sw.authorityStatus = autoFilled.authorityStatus.value;
-      }
-    }
-
-    // 9. Build carrier data via applyToSubmission
-    // Fixed dispatcher inputs: phone = FMCSA phone, email = FMCSA email, drug/alcohol = "No"
-    // Browser receives auto_filled values (after section 8 patches) so it shows correct data.
+    // 8. Simulate frontend applyServerMerged: browser receives autoFilled from
+    //    /lookup and uses those values directly — no re-derivation from raw responses.
+    //    Boolean fields stored as strings in autoFilled are converted back.
+    const BOOL_FIELDS = new Set([
+      'activeFederalOOS', 'hasBrokerAuthority', 'bipdCancelPending', 'bipdCancelLapsed',
+      'pendingInsuranceCancellation', 'fmcsaChameleonNotReviewed',
+      'fmcsaEmailNotReviewed', 'fmcsaChameleonTimedOut', 'drugAlcoholViolation',
+    ]);
     const browserData = {};
-    for (const [k, v] of Object.entries(autoFilled)) {
-      browserData[k] = v.value;
+    for (const [k, entry] of Object.entries(autoFilled)) {
+      if (BOOL_FIELDS.has(k)) {
+        browserData[k] = entry.value === 'true' ? true : entry.value === 'false' ? false : null;
+      } else {
+        browserData[k] = entry.value;
+      }
     }
-    // Fixed inputs — only set drugAlcohol when SW didn't auto-fill it
-    if (!autoFilled.drugAlcoholViolation) {
-      browserData.drugAlcoholViolation = false;
+    // Display metadata from serverFields (same fields applyServerMerged spreads)
+    for (const f of ['oosWinLabel','truckOosPctAlt','truckOosPctAltSrc','driverOosPctAlt','driverOosPctAltSrc',
+                     'driverInspections24mo','_basicSufficiency',
+                     'insuranceHistoryNotReviewed','insuranceHistoryIncomplete','sourceErrors','lookupSourceFailures',
+                     'nationalAvgOosCached','swNotConnected','authorityReinstatementNote']) {
+      if (serverFields[f] !== undefined) browserData[f] = serverFields[f];
     }
+    if (serverFields.swDrugAlcohol?.source) {
+      browserData.drugAlcoholSource = serverFields.swDrugAlcohol.source;
+    }
+    // Fixed dispatcher inputs
     if (!browserData.dispatcherPhone && fmcsa?.phone) browserData.dispatcherPhone = fmcsa.phone;
     if (!browserData.dispatcherEmail && fmcsa?.email) browserData.dispatcherEmail = fmcsa.email;
 

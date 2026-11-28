@@ -207,33 +207,15 @@ router.post('/', requireActive, async (req, res, next) => {
       if (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) throw insertErr;
     }
 
-    // ── 5. Inject server-side overrides into raw responses for the frontend ────
-    // The frontend applies raw fmcsa/sw fields to form inputs. When mergeResults
-    // overrides a value (e.g. FMCSA wins over SW), patch the raw response so the
-    // frontend displays the same value and detectEdits doesn't flag a false edit.
-
-    // 5a. No-SW autoLiability fallback (NF9)
-    if (swNotConnected && !fmcsaCannotVerify && fmcsa && autoFilled.autoLiability) {
-      fmcsa.autoLiability = autoFilled.autoLiability.value;
-      if (!fmcsa.filledFields?.includes('autoLiability')) {
-        fmcsa.filledFields = [...(fmcsa.filledFields ?? []), 'autoLiability'];
-      }
-    }
-
-    // 5b. Authority precedence: when FMCSA's non-active status wins over SW's
-    // active status, patch the SW response so the frontend shows the correct value.
-    if (sw && autoFilled.authorityStatus && fieldSources.authorityStatus === 'fmcsa') {
-      const swAuth = String(sw.authorityStatus ?? '').toLowerCase();
-      if (swAuth.startsWith('active')) {
-        sw.authorityStatus = autoFilled.authorityStatus.value;
-      }
-    }
-
-    // ── 6. Return combined payload ────────────────────────────────────────────
-    // The browser receives: lookupId + raw source responses (same shape as individual routes)
-    // so the existing applyLookupResults() in the frontend can process them unchanged.
+    // ── 5. Return combined payload ────────────────────────────────────────────
+    // autoFilled is the single authoritative object for form pre-fill.
+    // The browser uses it directly — no re-derivation from raw responses.
+    // Raw source responses are still included for display-only context.
     res.json({
       lookupId,
+      autoFilled,
+      fieldSources,
+      serverFields,
       fmcsa:              fmcsaCannotVerify ? null : fmcsa,
       fmcsaCannotVerify,
       fmcsaLastAttemptAt: fmcsaCannotVerify ? fmcsa?.lastAttemptAt ?? null : null,

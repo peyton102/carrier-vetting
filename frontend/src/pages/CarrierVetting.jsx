@@ -108,7 +108,7 @@ const INITIAL_FORM = {
   nationalAvgTruckOos:  '',
   nationalAvgDriverOos: '',
   nationalAvgOosAsOf:   '',
-  // Dual-source OOS/inspection metadata (set by applyLookupResults, stored for cert)
+  // Dual-source OOS/inspection metadata (set by applyServerMerged, stored for cert)
   saferSnapshotDate:      '',
   driverInspections24mo:  '',  // driver insp count from SAFER, separate from vehicle
   oosWinLabel:            '',
@@ -401,178 +401,45 @@ export default function CarrierVetting({ settings }) {
     return null;
   }
 
-  // ── Shared: merge FMCSA + SW responses into form ────────────────────────────
-  function applyLookupResults(fmcsaJson, swRes, swJson) {
-    const sources = {};
+  // ── Apply server-merged lookup results to the form ──────────────────────────
+  // The server's mergeResults is authoritative: autoFilled has the final values
+  // after all precedence rules (FMCSA > SW for authority, selfEnforcement OOS,
+  // etc.). The browser uses them directly — no re-derivation from raw responses.
+  function applyServerMerged(data) {
+    const fmcsaJson = data.fmcsa || {};
+    const swJson    = data.sw || {};
+    const swOk      = !data.swNotConnected && swJson.ok !== false;
+    const af        = data.autoFilled || {};
+    const sf        = data.serverFields || {};
+    const sources   = data.fieldSources || {};
+
+    // ── Form field values from server's autoFilled ──────────────────────────
+    const BOOL_FIELDS = new Set([
+      'activeFederalOOS', 'hasBrokerAuthority', 'bipdCancelPending', 'bipdCancelLapsed',
+      'pendingInsuranceCancellation', 'fmcsaChameleonNotReviewed',
+      'fmcsaEmailNotReviewed', 'fmcsaChameleonTimedOut', 'drugAlcoholViolation',
+    ]);
     const updates = {};
-
-    const DATE_FIELDS_SET = new Set(['authorityGrantDate', 'autoLiabilityExpiration', 'cargoExpiration', 'bipdCancelEffectiveDate', 'bipdCancelTransDate']);
-    for (const field of (fmcsaJson.filledFields ?? [])) {
-      let val = fmcsaJson[field];
-      sources[field] = 'fmcsa';  // always record source — even when value is false/null
-      // Sanitize invalid dates: 0000-00-00, NaN, Invalid Date → blank
-      if (DATE_FIELDS_SET.has(field) && val) {
-        const s = String(val);
-        if (s === '0000-00-00' || s === 'NaN' || s === 'Invalid Date') val = '';
-        else { const d = new Date(s); if (isNaN(d.getTime())) val = ''; }
-      }
-      if (val !== '' && val != null && val !== false) { updates[field] = val; }
-    }
-
-    const swOk = swRes.ok && swJson.ok !== false;
-
-    // ── Dual-source OOS/inspection date comparison ─────────────────────────
-    // SAFER HTML snapshot date vs SaferWatch data date (usually null — SW doesn't expose it).
-    // SAFER wins on tie or when SW has no date. This is deterministic: never picks based on
-    // which source gives a better verdict.
-    const saferSnapshotDate = fmcsaJson.saferSnapshotDate || null;
-    const swDate            = swOk ? (swJson.swInspectionsDate || null) : null;
-    const saferDateObj      = parseUsDate(saferSnapshotDate);
-    const swDateObj         = parseUsDate(swDate);
-    const useSafer          = !swDateObj || (saferDateObj != null && saferDateObj >= swDateObj);
-
-    // Raw values from each source (for cert "other value" note)
-    const saferVehicleOosPct = fmcsaJson.saferData?.vehicleOosPct != null
-      ? parseFloat(fmcsaJson.saferData.vehicleOosPct).toFixed(2) : null;
-    const saferDriverOosPct  = fmcsaJson.saferData?.driverOosPct  != null
-      ? parseFloat(fmcsaJson.saferData.driverOosPct).toFixed(2)  : null;
-    const swTruckOosPct  = swOk && swJson.truckOosPct  ? swJson.truckOosPct  : null;
-    const swDriverOosPct = swOk && swJson.driverOosPct ? swJson.driverOosPct : null;
-
-    const winTruckOos  = useSafer ? saferVehicleOosPct : swTruckOosPct;
-    const winDriverOos = useSafer ? saferDriverOosPct  : swDriverOosPct;
-    const altTruckOos  = useSafer ? swTruckOosPct  : saferVehicleOosPct;
-    const altDriverOos = useSafer ? swDriverOosPct : saferDriverOosPct;
-
-    // Build source label — e.g. "SAFER (as of 10/31/2026)" or "SaferWatch (SAFER unavailable)"
-    const saferAvail    = saferSnapshotDate != null;
-    const swAvail       = swOk;
-    let oosWinLabel, oosAltLabel;
-    if (useSafer) {
-      oosWinLabel = saferAvail
-        ? `SAFER (as of ${saferSnapshotDate})`
-        : `FMCSA (QCMobile — no snapshot date)`;
-      oosAltLabel = swAvail && swDate
-        ? `SaferWatch (as of ${swDate}, older)`
-        : swAvail ? 'SaferWatch (no date, older)' : null;
-    } else {
-      oosWinLabel = swDate ? `SaferWatch (as of ${swDate})` : 'SaferWatch';
-      oosAltLabel = saferAvail
-        ? `SAFER (as of ${saferSnapshotDate}, older)`
-        : !saferAvail && fmcsaJson.truckOosPct ? 'SAFER (no date)' : null;
-    }
-
-    // Override truckOosPct/driverOosPct in updates with the winner value
-    if (winTruckOos  != null) { updates.truckOosPct  = winTruckOos;  sources.truckOosPct  = useSafer ? 'fmcsa' : 'saferwatch'; }
-    if (winDriverOos != null) { updates.driverOosPct = winDriverOos; sources.driverOosPct = useSafer ? 'fmcsa' : 'saferwatch'; }
-
-    // Metadata stored in form for PDF cert — "other value" note when sources disagree
-    const truckDisagree  = altTruckOos  != null && altTruckOos  !== winTruckOos;
-    const driverDisagree = altDriverOos != null && altDriverOos !== winDriverOos;
-    updates.oosWinLabel        = oosWinLabel  || '';
-    updates.truckOosPctAlt     = truckDisagree  ? altTruckOos  : '';
-    updates.truckOosPctAltSrc  = truckDisagree  ? oosAltLabel  : '';
-    updates.driverOosPctAlt    = driverDisagree ? altDriverOos : '';
-    updates.driverOosPctAltSrc = driverDisagree ? oosAltLabel  : '';
-
-    // Driver inspection count from SAFER — stored separately for cert display
-    const saferDrvInspCount = fmcsaJson.saferData?.driverInsp ?? null;
-    if (saferDrvInspCount != null) {
-      updates.driverInspections24mo = String(saferDrvInspCount);
-    }
-
-    // Compute winning inspection counts here so drug/alcohol source string can use them
-    const winVehInspEarly = useSafer
-      ? (fmcsaJson.saferData?.vehicleInsp ?? (swOk ? swJson.inspectVehUS : null))
-      : ((swOk ? swJson.inspectVehUS : null) ?? fmcsaJson.saferData?.vehicleInsp);
-    const winDrvInspEarly = useSafer
-      ? (saferDrvInspCount ?? (swOk ? swJson.inspectDrvUS : null))
-      : ((swOk ? swJson.inspectDrvUS : null) ?? saferDrvInspCount);
-
-    if (!swOk) {
-      setSwErr(swJson.error ?? 'SaferWatch lookup failed — manual entry required for BASIC scores and insurance');
-    } else {
-      for (const field of (swJson.filledFields ?? [])) {
-        // OOS rates and inspection count: already set from the date-winner; skip SW overwrite
-        if (field === 'truckOosPct' || field === 'driverOosPct') continue;
-        if (useSafer && field === 'inspections24mo') continue;
-        const val = swJson[field];
-        if (val !== '' && val != null && val !== false) {
-          updates[field] = val;
-          sources[field] = 'saferwatch';
-        }
-      }
-      if (swJson.activeFederalOOS === true) {
-        updates.activeFederalOOS = true;
-        sources.activeFederalOOS = 'saferwatch';
-      }
-      if (swJson.extraBasics?.driverFitnessPct) {
-        updates.driverFitnessBasic = swJson.extraBasics.driverFitnessPct;
-        sources.driverFitnessBasic = 'saferwatch';
-      }
-      if (swJson.insuranceDataAsOf) {
-        updates.insuranceDataAsOf = swJson.insuranceDataAsOf;
-        sources.insuranceDataAsOf = 'saferwatch';
-      }
-      if (swJson.drugAlcoholViolation !== undefined) {
-        updates.drugAlcoholViolation = swJson.drugAlcoholViolation;
-        // Build per-source-attributed text: each number credits its real source
-        const csPctRaw = swJson.extraBasics?.controlledSubstancesPct;
-        const csAlertYes = (swJson.alerts?.controlledSubstances || '').toLowerCase() === 'yes';
-        const inspSrcLabel = useSafer
-          ? (saferSnapshotDate ? `SAFER, as of ${saferSnapshotDate}` : 'SAFER')
-          : (swDate ? `SaferWatch, as of ${swDate}` : 'SaferWatch');
-        let daSrc;
-        if (csAlertYes) {
-          daSrc = `Controlled Substances alert: Yes (SaferWatch)` +
-            (winDrvInspEarly != null ? `, ${winDrvInspEarly} driver inspections (${inspSrcLabel})` : '');
-        } else if (csPctRaw != null && csPctRaw !== '') {
-          daSrc = `controlSubPCT ${csPctRaw} (SaferWatch)` +
-            (winDrvInspEarly != null ? `, ${winDrvInspEarly} driver inspections (${inspSrcLabel})` : '');
-        } else {
-          daSrc = swJson.drugAlcoholSource ?? null;
-        }
-        setSwDrugAlcohol({ value: swJson.drugAlcoholViolation, source: daSrc });
+    for (const [field, entry] of Object.entries(af)) {
+      if (BOOL_FIELDS.has(field)) {
+        updates[field] = entry.value === 'true' ? true : entry.value === 'false' ? false : null;
+      } else {
+        updates[field] = entry.value;
       }
     }
 
-    // ── BASIC gate recomputation using winning source's inspection counts ───
-    // SW computed gates from its own (possibly stale) counts. Recompute using
-    // whichever source won so the gates reflect the most current data.
-    const winVehInsp = winVehInspEarly;
-    const winDrvInsp = winDrvInspEarly;
-
-    const swSufficiency = swOk && swJson.basicDataSufficiency ? swJson.basicDataSufficiency : {};
-    const finalBasicSufficiency = {
-      unsafeDriving:         winDrvInsp == null ? (swSufficiency.unsafeDriving ?? null)      : (winDrvInsp >= 3 ? 'ok' : 'insufficient'),
-      hos:                   winDrvInsp == null ? (swSufficiency.hos ?? null)                : (winDrvInsp >= 3 ? 'ok' : 'insufficient'),
-      vehicleMaintenance:    winVehInsp == null ? (swSufficiency.vehicleMaintenance ?? null) : (winVehInsp >= 5 ? 'ok' : 'insufficient'),
-      driverFitness:         winDrvInsp == null ? (swSufficiency.driverFitness ?? null)      : (winDrvInsp >= 5 ? 'ok' : 'insufficient'),
-      crashIndicator:        swSufficiency.crashIndicator        ?? null,
-      vehicleDriverObserved: swSufficiency.vehicleDriverObserved ?? null,
-      hazmat:                swSufficiency.hazmat                ?? null,
-    };
-
-    // When a gate flips insufficient → ok (SAFER has more insp than SW counted),
-    // populate the BASIC field from SW's raw ungated PCT value.
-    if (swOk && swJson.rawBasics) {
-      const gateFlips = [
-        ['unsafeDrivingBasic',      'unsafeDriving',      swJson.rawBasics.unsafeDrivingPct],
-        ['hosBasic',                'hos',                swJson.rawBasics.hosPct],
-        ['vehicleMaintenanceBasic', 'vehicleMaintenance', swJson.rawBasics.vehicleMaintenancePct],
-        ['driverFitnessBasic',      'driverFitness',      swJson.rawBasics.driverFitnessPct],
-      ];
-      for (const [formField, suffKey, rawPct] of gateFlips) {
-        if (swSufficiency[suffKey] === 'insufficient'
-            && finalBasicSufficiency[suffKey] === 'ok'
-            && rawPct != null && rawPct !== '') {
-          updates[formField] = rawPct;
-          sources[formField] = 'saferwatch';
-        }
-      }
+    // ── Display metadata from serverFields ──────────────────────────────────
+    for (const f of ['oosWinLabel','truckOosPctAlt','truckOosPctAltSrc','driverOosPctAlt','driverOosPctAltSrc',
+                     'driverInspections24mo','_basicSufficiency',
+                     'insuranceHistoryNotReviewed','insuranceHistoryIncomplete','sourceErrors','lookupSourceFailures',
+                     'nationalAvgOosCached','swNotConnected','authorityReinstatementNote']) {
+      if (sf[f] !== undefined) updates[f] = sf[f];
+    }
+    if (sf.swDrugAlcohol?.source) {
+      updates.drugAlcoholSource = sf.swDrugAlcohol.source;
+      setSwDrugAlcohol(sf.swDrugAlcohol);
     }
 
-    updates._basicSufficiency = finalBasicSufficiency;
     updates.fmcsaLookupCompleted = true;
     updates.fmcsaLookupDot = fmcsaJson.dotNumber ? String(fmcsaJson.dotNumber) : '';
 
@@ -580,41 +447,50 @@ export default function CarrierVetting({ settings }) {
     setFieldSources(sources);
     setFmcsaData(fmcsaJson);
     setSwData(swOk ? swJson : null);
-    setBasicDataSufficiency(finalBasicSufficiency);
+    setBasicDataSufficiency(sf._basicSufficiency ?? {});
+
+    // ── Dual-source inspection display metadata (for cert "other value" notes) ──
+    const saferSnapshotDate = fmcsaJson.saferSnapshotDate || null;
+    const swDate            = swOk ? (swJson.swInspectionsDate || null) : null;
+    const saferDateObj      = parseUsDate(saferSnapshotDate);
+    const swDateObj         = parseUsDate(swDate);
+    const useSafer          = !swDateObj || (saferDateObj != null && saferDateObj >= swDateObj);
+    const saferVehicleOosPct = fmcsaJson.saferData?.vehicleOosPct != null
+      ? parseFloat(fmcsaJson.saferData.vehicleOosPct).toFixed(2) : null;
+    const saferDriverOosPct  = fmcsaJson.saferData?.driverOosPct  != null
+      ? parseFloat(fmcsaJson.saferData.driverOosPct).toFixed(2)  : null;
+    const swTruckOosPct  = swOk && swJson.truckOosPct  ? swJson.truckOosPct  : null;
+    const swDriverOosPct = swOk && swJson.driverOosPct ? swJson.driverOosPct : null;
+    const saferAvail    = saferSnapshotDate != null;
+    let oosWinLabel, oosAltLabel;
+    if (useSafer) {
+      oosWinLabel = saferAvail
+        ? `SAFER (as of ${saferSnapshotDate})`
+        : `FMCSA (QCMobile — no snapshot date)`;
+      oosAltLabel = (swOk && swDate)
+        ? `SaferWatch (as of ${swDate}, older)`
+        : swOk ? 'SaferWatch (no date, older)' : null;
+    } else {
+      oosWinLabel = swDate ? `SaferWatch (as of ${swDate})` : 'SaferWatch';
+      oosAltLabel = saferAvail
+        ? `SAFER (as of ${saferSnapshotDate}, older)`
+        : !saferAvail && fmcsaJson.truckOosPct ? 'SAFER (no date)' : null;
+    }
     setInspSourceMeta({
-      useSafer,
-      saferSnapshotDate,
-      swDate,
-      oosWinLabel,
-      oosAltLabel,
-      saferVehicleOosPct,
-      saferDriverOosPct,
-      swTruckOosPct,
-      swDriverOosPct,
+      useSafer, saferSnapshotDate, swDate, oosWinLabel, oosAltLabel,
+      saferVehicleOosPct, saferDriverOosPct, swTruckOosPct, swDriverOosPct,
       saferVehicleInsp: fmcsaJson.saferData?.vehicleInsp ?? null,
       saferDriverInsp:  fmcsaJson.saferData?.driverInsp  ?? null,
       swVehicleInsp:    swOk ? (swJson.inspectVehUS ?? null) : null,
       swDriverInsp:     swOk ? (swJson.inspectDrvUS ?? null) : null,
     });
 
-    // Build autoFilledValues: snapshot of every auto-filled value at lookup time.
-    // Stored in carrier_data on /run so the PDF cert can flag dispatcher edits.
-    // Only fields in `sources` (set by FMCSA or SW) are tracked — not manual fields.
-    const autoFilled = {};
-    for (const [field, sourceType] of Object.entries(sources)) {
-      const val = updates[field];
-      if (val === undefined || val === '') continue;
-      let sourceLabel;
-      if (field === 'truckOosPct' || field === 'driverOosPct') {
-        sourceLabel = oosWinLabel || (sourceType === 'fmcsa' ? 'FMCSA' : 'SaferWatch');
-      } else if (field === 'inspections24mo' && saferSnapshotDate) {
-        sourceLabel = `SAFER (as of ${saferSnapshotDate})`;
-      } else {
-        sourceLabel = sourceType === 'fmcsa' ? 'FMCSA' : 'SaferWatch';
-      }
-      autoFilled[field] = { value: String(val), sourceLabel };
+    if (!swOk && !data.swNotConnected) {
+      setSwErr(swJson.error ?? 'SaferWatch lookup failed — manual entry required for BASIC scores and insurance');
     }
-    setAutoFilledValues(autoFilled);
+
+    // autoFilledValues: used by the form UI to highlight edited fields
+    setAutoFilledValues(af);
 
     setVerdict(null);
     setSavedRecordId(null);
@@ -650,59 +526,10 @@ export default function CarrierVetting({ settings }) {
         setFmcsaCannotVerify(true);
         setFmcsaLastAttemptAt(data.fmcsaLastAttemptAt ?? null);
       } else if (data.fmcsa) {
-        const swAvail = !data.swNotConnected && data.sw?.ok !== false;
-        applyLookupResults(data.fmcsa, { ok: swAvail }, data.sw ?? {});
+        applyServerMerged(data);
         if (data.swNotConnected) {
           setSwErr('SaferWatch not connected — BASIC scores, cargo insurance, and drug/alcohol data not available');
         }
-      }
-
-      // Insurance fields
-      const ins = data.insurance;
-      if (ins) {
-        if (ins.notReviewed) {
-          setForm(f => ({ ...f,
-            bipdCancelPending: null, bipdCancelLapsed: false, bipdCancelNotReviewed: true,
-            bipdCancelEffectiveDate: '', bipdCancelTransDate: '',
-            bipdCancelInsuranceCompany: '', bipdCancelDaysUntil: null,
-            insuranceHistoryNotReviewed: true,
-          }));
-        } else {
-          const h = ins.history || {};
-          setForm(f => ({ ...f,
-            bipdCancelPending:          ins.bipdCancelPending,
-            bipdCancelLapsed:           ins.bipdCancelLapsed ?? false,
-            bipdCancelNotReviewed:      false,
-            bipdCancelEffectiveDate:    ins.effectiveDate    ?? '',
-            bipdCancelTransDate:        ins.transDate        ?? '',
-            bipdCancelInsuranceCompany: ins.insuranceCompany ?? '',
-            bipdCancelDaysUntil:        ins.daysUntil        ?? null,
-            currentInsurer:             h.currentInsurer     ?? null,
-            currentPolicyNo:            h.currentPolicyNo    ?? null,
-            currentPolicyStartDate:     h.currentPolicyStartDate ?? null,
-            insurerChanges12mo:         h.insurerChanges12mo ?? null,
-            insuranceTimeline:          h.timeline           ?? null,
-            insuranceHistoryNotReviewed: !!(h.historyNotReviewed),
-          }));
-        }
-      }
-
-      // FMCSA QCMobile liability fields (from auto_filled via server merge)
-      if (data.fmcsa) {
-        setForm(f => ({ ...f,
-          fmcsaLiabilityOnFile:     data.fmcsa.fmcsaLiabilityOnFile     ?? f.fmcsaLiabilityOnFile,
-          fmcsaLiabilityRequired:   data.fmcsa.fmcsaLiabilityRequired   ?? f.fmcsaLiabilityRequired,
-          fmcsaLiabilityIsRequired: data.fmcsa.fmcsaLiabilityIsRequired ?? f.fmcsaLiabilityIsRequired,
-        }));
-      }
-
-      // Chameleon fields
-      const cham = data.chameleon;
-      if (!cham || cham.notReviewed) {
-        const timedOut = cham?.timedOut ?? false;
-        setForm(f => ({ ...f, fmcsaChameleonMatches: null, fmcsaChameleonNotReviewed: true, fmcsaChameleonTimedOut: timedOut, fmcsaRegisteredEmail: null, fmcsaEmailNotReviewed: true, fmcsaEnforcementLoadedAt: null, fmcsaContactChange: null }));
-      } else {
-        setForm(f => ({ ...f, fmcsaChameleonMatches: cham.matches ?? [], fmcsaChameleonNotReviewed: false, fmcsaChameleonTimedOut: false, fmcsaRegisteredEmail: cham.fmcsaRegisteredEmail ?? null, fmcsaEmailNotReviewed: false, fmcsaEnforcementLoadedAt: cham.enforcementTablesLoadedAt ?? null, fmcsaContactChange: cham.contactChange ?? null }));
       }
 
       const blockJson = await blockPromise;
@@ -738,8 +565,7 @@ export default function CarrierVetting({ settings }) {
         setFmcsaCannotVerify(true);
         setFmcsaLastAttemptAt(data.fmcsaLastAttemptAt ?? null);
       } else if (data.fmcsa) {
-        const swAvail = !data.swNotConnected && data.sw?.ok !== false;
-        applyLookupResults(data.fmcsa, { ok: swAvail }, data.sw ?? {});
+        applyServerMerged(data);
         if (data.swNotConnected) {
           setSwErr('SaferWatch not connected — BASIC scores, cargo insurance, and drug/alcohol data not available');
         }
@@ -752,32 +578,6 @@ export default function CarrierVetting({ settings }) {
             if (blockJson) setBlockInfo(blockJson);
           });
         }
-      }
-
-      const ins = data.insurance;
-      if (ins) {
-        if (ins.notReviewed) {
-          setForm(f => ({ ...f, bipdCancelPending: null, bipdCancelLapsed: false, bipdCancelNotReviewed: true, bipdCancelEffectiveDate: '', bipdCancelTransDate: '', bipdCancelInsuranceCompany: '', bipdCancelDaysUntil: null, insuranceHistoryNotReviewed: true }));
-        } else {
-          const h = ins.history || {};
-          setForm(f => ({ ...f, bipdCancelPending: ins.bipdCancelPending, bipdCancelLapsed: ins.bipdCancelLapsed ?? false, bipdCancelNotReviewed: false, bipdCancelEffectiveDate: ins.effectiveDate ?? '', bipdCancelTransDate: ins.transDate ?? '', bipdCancelInsuranceCompany: ins.insuranceCompany ?? '', bipdCancelDaysUntil: ins.daysUntil ?? null,
-            currentInsurer: h.currentInsurer ?? null, currentPolicyNo: h.currentPolicyNo ?? null, currentPolicyStartDate: h.currentPolicyStartDate ?? null, insurerChanges12mo: h.insurerChanges12mo ?? null, insuranceTimeline: h.timeline ?? null, insuranceHistoryNotReviewed: !!(h.historyNotReviewed) }));
-        }
-      }
-
-      if (data.fmcsa) {
-        setForm(f => ({ ...f,
-          fmcsaLiabilityOnFile:     data.fmcsa.fmcsaLiabilityOnFile     ?? f.fmcsaLiabilityOnFile,
-          fmcsaLiabilityRequired:   data.fmcsa.fmcsaLiabilityRequired   ?? f.fmcsaLiabilityRequired,
-          fmcsaLiabilityIsRequired: data.fmcsa.fmcsaLiabilityIsRequired ?? f.fmcsaLiabilityIsRequired,
-        }));
-      }
-
-      const cham = data.chameleon;
-      if (!cham || cham.notReviewed) {
-        setForm(f => ({ ...f, fmcsaChameleonMatches: null, fmcsaChameleonNotReviewed: true, fmcsaChameleonTimedOut: !!(cham?.timedOut), fmcsaRegisteredEmail: null, fmcsaEmailNotReviewed: true, fmcsaEnforcementLoadedAt: null, fmcsaContactChange: null }));
-      } else {
-        setForm(f => ({ ...f, fmcsaChameleonMatches: cham.matches ?? [], fmcsaChameleonNotReviewed: false, fmcsaChameleonTimedOut: false, fmcsaRegisteredEmail: cham.fmcsaRegisteredEmail ?? null, fmcsaEmailNotReviewed: false, fmcsaEnforcementLoadedAt: cham.enforcementTablesLoadedAt ?? null, fmcsaContactChange: cham.contactChange ?? null }));
       }
     } catch (e) {
       setLookupErr(e.message);
