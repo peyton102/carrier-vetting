@@ -113,6 +113,11 @@ router.post('/run', requireActive, async (req, res, next) => {
     // without re-running rules (vetting_logs has no notes column).
     if (result.notes?.length) ruleData._notes = result.notes;
 
+    // Stash the server's authoritative fieldSources so /pdf never trusts the browser.
+    if (savedLookup?.field_sources) {
+      ruleData._fieldSources = savedLookup.field_sources;
+    }
+
     // ── Insert authoritative record ───────────────────────────────────────────
     const recordId = randomUUID();
     const supabase = getSupabase();
@@ -201,6 +206,10 @@ router.post('/pdf', requireActive, async (req, res, next) => {
       ? Math.floor((generatedAt - new Date(carrierData.authorityGrantDate)) / 86_400_000)
       : null;
 
+    // Server's authoritative fieldSources (saved by /run) wins over the browser's.
+    // Falls back to browser-supplied for records created before this fix.
+    const authoritative_fieldSources = carrierData._fieldSources ?? fieldSources ?? {};
+
     const pdfOpts = {
       carrierData,
       verdict:      finalVerdict,
@@ -215,7 +224,7 @@ router.post('/pdf', requireActive, async (req, res, next) => {
       settings:     cfg,
       brokerName,
       timesUsed,
-      fieldSources: fieldSources ?? {},
+      fieldSources: authoritative_fieldSources,
     };
 
     const pdfBuffer = await generateVettingPDF(pdfOpts);

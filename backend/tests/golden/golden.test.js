@@ -530,13 +530,20 @@ async function runPipeline(dot, mode) {
     if (!browserData.dispatcherPhone && fmcsa?.phone) browserData.dispatcherPhone = fmcsa.phone;
     if (!browserData.dispatcherEmail && fmcsa?.email) browserData.dispatcherEmail = fmcsa.email;
 
-    const savedLookup = { auto_filled: autoFilled, server_fields: serverFields };
+    const savedLookup = { auto_filled: autoFilled, server_fields: serverFields, field_sources: fieldSources };
     const carrierData = applyToSubmission(savedLookup, browserData);
+
+    // 9b. Simulate /run: stamp server's fieldSources into carrierData (same as vetting.js)
+    carrierData._fieldSources = fieldSources;
 
     // 10. Run rules with precision-transportation settings
     const result = runVettingRules(carrierData, CFG);
 
+    // Stash notes (same as /run)
+    if (result.notes?.length) carrierData._notes = result.notes;
+
     // 11. PDF sanity check + text extraction for content assertions
+    // Simulate /pdf: read fieldSources from carrierData._fieldSources (not passed directly)
     let pdfOk = false;
     let pdfText = '';
     try {
@@ -546,14 +553,14 @@ async function runPipeline(dot, mode) {
         tier:         result.tier,
         reasons:      result.reasons,
         warnings:     result.warnings ?? [],
-        notes:        result.notes ?? [],
+        notes:        carrierData._notes ?? [],
         authorityDays: result.authorityDays,
         override:     null,
         generatedAt:  new Date(),
         recordId:     '00000000-0000-0000-0000-golden000001',
         settings:     CFG,
         brokerName:   'Golden Test Brokerage',
-        fieldSources,
+        fieldSources: carrierData._fieldSources ?? {},
         timesUsed:    0,
         reissued:     false,
       });
