@@ -5,9 +5,11 @@
 //   --rules-only   run rule tests only (required before every push)
 //   --live-only    run live SAFER checks only
 //   --golden-only  run golden fixture tests only
+//   --sms-only     run SMS BASIC estimate tests only
 
 import { runAll as runRules } from './rules.test.js';
 import { runAll as runLive  } from './live.test.js';
+import { runAll as runSms   } from './sms.test.js';
 import runGolden from './golden/golden.test.js';
 
 const G = '\x1b[32m', R = '\x1b[31m', Y = '\x1b[33m', B = '\x1b[1m', D = '\x1b[2m', X = '\x1b[0m';
@@ -16,6 +18,7 @@ const args       = process.argv.slice(2);
 const rulesOnly  = args.includes('--rules-only');
 const liveOnly   = args.includes('--live-only');
 const goldenOnly = args.includes('--golden-only');
+const smsOnly    = args.includes('--sms-only');
 
 function sep(title) {
   const pad = Math.max(0, 58 - title.length);
@@ -32,14 +35,21 @@ async function main() {
   let anyFailed = false;
   let totalPass = 0, totalRun = 0;
 
-  if (!liveOnly && !goldenOnly) {
+  if (!liveOnly && !goldenOnly && !smsOnly) {
     sep('Rule tests (offline)');
     const rs = await runRules();
     rs.forEach(r => { row(r); if (!r.skip) { totalRun++; if (r.pass) totalPass++; else anyFailed = true; } });
     console.log(`\n  ${rs.filter(r => r.pass).length}/${rs.filter(r => !r.skip).length} passed`);
   }
 
-  if (!rulesOnly && !goldenOnly) {
+  if (smsOnly || (!rulesOnly && !liveOnly && !goldenOnly)) {
+    sep('SMS BASIC estimate tests (offline)');
+    const ss = await runSms();
+    ss.forEach(r => { row(r); if (!r.skip) { totalRun++; if (r.pass) totalPass++; else anyFailed = true; } });
+    console.log(`\n  ${ss.filter(r => r.pass).length}/${ss.filter(r => !r.skip).length} passed`);
+  }
+
+  if (!rulesOnly && !goldenOnly && !smsOnly) {
     sep('Live SAFER checks (read-only)');
     const ls = await runLive();
     ls.forEach(r => { row(r); if (!r.skip) { totalRun++; if (r.pass) totalPass++; else anyFailed = true; } });
@@ -48,7 +58,7 @@ async function main() {
       (skipped ? `, ${skipped} skipped (network unavailable)` : ''));
   }
 
-  if (goldenOnly || (!rulesOnly && !liveOnly)) {
+  if (goldenOnly || (!rulesOnly && !liveOnly && !smsOnly)) {
     sep('Golden fixture tests');
     const gs = await runGolden();
     gs.forEach(r => { row(r); if (!r.skip) { totalRun++; if (r.pass) totalPass++; else anyFailed = true; } });
