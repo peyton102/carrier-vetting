@@ -1,215 +1,296 @@
 // ── SMS BASIC Estimates ────────────────────────────────────────────────────────
 // Pure functions for computing estimated BASIC percentiles from the FMCSA SMS
-// dataset. No network calls, no DB — importable in offline tests.
+// dataset (4y6x-dmck). No network calls, no DB — importable in offline tests.
 //
 // References:
-//   FMCSA SMS Methodology v3.1, Appendix A — Safety Event Groups
-//   FMCSA SMS Methodology v3.1, Chapter 4 — Segmentation & Percentile Ranking
+//   FMCSA SMS Methodology v3.21, June 2026
+//   §3.1  — Carrier Segmentation (Combination vs Straight)
+//   §3.3  — Safety Event Groups & Percentile Computation
+//   Tables 3-3/3-4   — Unsafe Driving SEGs (segmented)
+//   Table 3-12        — HOS Compliance SEGs
+//   Table 3-14        — Vehicle Maintenance SEGs
+//   Table 3-16        — Controlled Substances/Alcohol SEGs
+//   Table 3-20        — Driver Fitness SEGs
+//
+// BASICs NOT computable from the public dataset:
+//   Crash Indicator (Tables 3-9/3-10) — NOT PUBLIC, no crash columns in 4y6x-dmck
+//   HM Compliance (Table 3-18)       — NOT PUBLIC, no HM columns in 4y6x-dmck
 
-// ── Safety Event Groups ─────────────────────────────────────────────────────
-// Maps each BASIC to the inspection/violation categories that contribute to it.
-// In the real SMS dataset these are HMIS violation codes; here we define the
-// group names so the cron can aggregate raw inspection records.
+// ── BASIC Definitions (Safety Event Groups) ──────────────────────────────────
+// Each definition captures the SMS methodology's data-sufficiency and grouping
+// rules so the cron can compute percentiles from raw 4y6x-dmck + census rows.
+//
+// Fields:
+//   key            — camelCase key used in JS objects and DB column mapping
+//   dbCol          — column name in sms_basic_estimates table
+//   label          — human-readable label
+//   measureCol     — 4y6x-dmck column with the pre-computed BASIC measure
+//   groupByCol     — column used for safety event grouping
+//   minElig        — minimum value of groupByCol for data sufficiency (Step A)
+//   needsViolation — whether carrier also needs ≥1 inspection with violation
+//   violCountCol   — column counting inspections with violations (when needsViolation)
+//   segmented      — whether percentiles are computed within Combo/Straight segments
+//   groups         — safety event group boundaries [min, max] (max=Infinity for last)
+//   informationalOnly — if true, never triggers HOLD/REJECT (shown on cert only)
 
-export const SAFETY_EVENT_GROUPS = {
-  unsafeDriving: {
+export const BASIC_DEFS = [
+  {
+    // Tables 3-3 (Combo), 3-4 (Straight) — §3.3
+    // Grouped by: number of inspections with Unsafe Driving violations
+    // Data sufficiency: ≥3 inspections with violations
+    key: 'unsafeDriving',
+    dbCol: 'unsafe_driving',
     label: 'Unsafe Driving',
-    description: 'Violations related to operation of CMVs in a dangerous manner',
-    inspTypes: ['driver'],
-    // Violation group IDs from FMCSA SMS methodology
-    violationGroups: [
-      'speeding', 'reckless_driving', 'improper_lane_change', 'inattention',
-      'failure_to_obey_traffic_device', 'following_too_closely',
-      'improper_turn', 'improper_passing', 'wrong_side_of_road',
-      'seatbelt',
-    ],
+    measureCol: 'unsafe_driv_measure',
+    groupByCol: 'unsafe_driv_insp_w_viol',
+    minElig: 3,
+    needsViolation: false, // groupByCol IS the violation count
+    segmented: true,
+    groups: {
+      combination: [[3,8],[9,21],[22,57],[58,149],[150,Infinity]],
+      straight:    [[3,4],[5,8],[9,18],[19,49],[50,Infinity]],
+    },
+    informationalOnly: false,
   },
-  crashIndicator: {
-    label: 'Crash Indicator',
-    description: 'History and patterns of crash involvement',
-    inspTypes: ['all'],
-    violationGroups: ['dot_reportable_crash'],
+  {
+    // Table 3-12 — §3.3
+    // Grouped by: number of relevant driver inspections
+    // Data sufficiency: ≥3 relevant driver inspections AND ≥1 with HOS violation
+    key: 'hos',
+    dbCol: 'hos',
+    label: 'HOS Compliance',
+    measureCol: 'hos_driv_measure',
+    groupByCol: 'driver_insp_total',
+    minElig: 3,
+    needsViolation: true,
+    violCountCol: 'hos_driv_insp_w_viol',
+    segmented: false,
+    groups: [[3,10],[11,20],[21,100],[101,500],[501,Infinity]],
+    informationalOnly: false,
   },
-  hos: {
-    label: 'Hours of Service',
-    description: 'Violations of HOS regulations',
-    inspTypes: ['driver'],
-    violationGroups: [
-      'hos_general', 'log_falsification', 'driving_beyond_hours',
-      'eld_violations', 'shipping_paper_violations',
-    ],
-  },
-  vehicleMaintenance: {
+  {
+    // Table 3-14 — §3.3
+    // Grouped by: number of relevant vehicle inspections
+    // Data sufficiency: ≥5 relevant vehicle inspections AND ≥1 with VM violation
+    key: 'vehicleMaintenance',
+    dbCol: 'vehicle_maintenance',
     label: 'Vehicle Maintenance',
-    description: 'Failure to maintain CMVs properly',
-    inspTypes: ['vehicle'],
-    violationGroups: [
-      'brakes', 'lights', 'tires', 'suspension', 'frame',
-      'coupling', 'cargo_securement', 'windshield_wipers',
-      'exhaust', 'fuel_system', 'steering',
-    ],
+    measureCol: 'veh_maint_measure',
+    groupByCol: 'vehicle_insp_total',
+    minElig: 5,
+    needsViolation: true,
+    violCountCol: 'veh_maint_insp_w_viol',
+    segmented: false,
+    groups: [[5,10],[11,20],[21,100],[101,500],[501,Infinity]],
+    informationalOnly: false,
   },
-  controlledSubstances: {
-    label: 'Controlled Substances / Alcohol',
-    description: 'Drug and alcohol violations',
-    inspTypes: ['driver'],
-    violationGroups: [
-      'alcohol', 'controlled_substances', 'drug_test_refusal',
-      'positive_drug_test',
-    ],
+  {
+    // Table 3-16 — §3.3
+    // Grouped by: number of inspections with CS/Alcohol violations
+    // Data sufficiency: ≥1 inspection with violation (no minimum relevant inspections)
+    key: 'controlledSubstances',
+    dbCol: 'controlled_substances',
+    label: 'Controlled Substances/Alcohol',
+    measureCol: 'contr_subst_measure',
+    groupByCol: 'contr_subst_insp_w_viol',
+    minElig: 1,
+    needsViolation: false, // groupByCol IS the violation count
+    segmented: false,
+    groups: [[1,1],[2,2],[3,3],[4,Infinity]],
+    informationalOnly: false,
   },
-  driverFitness: {
+  {
+    // Table 3-20 — §3.3
+    // Grouped by: number of relevant driver inspections
+    // Data sufficiency: ≥5 relevant driver inspections AND ≥1 with DF violation
+    //
+    // INFORMATIONAL ONLY: our estimate may include violations >12 months old
+    // (the 4y6x-dmck dataset lacks violation dates for the §3.3 Step B recency
+    // filter). This causes over-flagging. Driver Fitness is shown on the cert
+    // but never triggers HOLD or REJECT. It still counts as BASIC data for the
+    // "no BASIC scores" availability check.
+    key: 'driverFitness',
+    dbCol: 'driver_fitness',
     label: 'Driver Fitness',
-    description: 'Violations related to driver qualifications',
-    inspTypes: ['driver'],
-    violationGroups: [
-      'invalid_cdl', 'medical_certificate', 'driver_qualification_file',
-      'physical_qualification',
-    ],
+    measureCol: 'driv_fit_measure',
+    groupByCol: 'driver_insp_total',
+    minElig: 5,
+    needsViolation: true,
+    violCountCol: 'driv_fit_insp_w_viol',
+    segmented: false,
+    groups: [[5,10],[11,20],[21,100],[101,500],[501,Infinity]],
+    informationalOnly: true,
   },
-  hazmat: {
-    label: 'Hazardous Materials',
-    description: 'Violations of hazmat transport regulations',
-    inspTypes: ['hazmat'],
-    violationGroups: [
-      'hazmat_placarding', 'hazmat_packaging', 'hazmat_containment',
-      'hazmat_loading', 'hazmat_documentation',
-    ],
-  },
-};
+];
 
-export const BASIC_KEYS = Object.keys(SAFETY_EVENT_GROUPS);
+export const BASIC_KEYS = BASIC_DEFS.map(b => b.key);
 
-// ── Carrier segmentation ────────────────────────────────────────────────────
-// FMCSA segments carriers by vehicle type and fleet size for peer comparison.
-// Percentiles are computed within segment, not across all carriers.
+// ── Carrier Segmentation — §3.1 p3-3 ────────────────────────────────────────
+// Two segments only:
+//   "Combination" — ≥70% of power units are tractors (combo trucks/motorcoaches)
+//   "Straight"    — otherwise (straight trucks / other vehicles)
 //
-// Simplified segments (matches SMS methodology Chapter 4):
-//   - straight_small:  Straight trucks, 1–6 power units
-//   - straight_large:  Straight trucks, 7+ power units
-//   - combo_small:     Combination (tractor-trailer), 1–6 power units
-//   - combo_large:     Combination (tractor-trailer), 7+ power units
+// Census data: tractors = owntract + trmtract + trptract
+// Only Unsafe Driving and Crash Indicator use segmentation; other BASICs do not.
 
 /**
- * Determine the segment for a carrier based on vehicle type and fleet size.
+ * Determine segment from census vehicle data.
  *
- * @param {{ vehicleType: string, powerUnits: number }} carrier
- * @returns {string} segment key
+ * @param {{ owntract?: number, trmtract?: number, trptract?: number, power_units?: number, truck_units?: number }} censusRow
+ * @returns {'combination' | 'straight'}
  */
-export function segmentCarrier(carrier) {
-  const units = parseInt(carrier.powerUnits, 10) || 0;
-  const type = (carrier.vehicleType ?? '').toLowerCase();
-  const isCombo = type.includes('combo') || type.includes('tractor') || type.includes('combination');
-  const isLarge = units >= 7;
-
-  if (isCombo) return isLarge ? 'combo_large' : 'combo_small';
-  return isLarge ? 'straight_large' : 'straight_small';
+export function getSegment(censusRow) {
+  if (!censusRow) return 'straight';
+  const tractors = (censusRow.owntract || 0) + (censusRow.trmtract || 0) + (censusRow.trptract || 0);
+  const pu = censusRow.power_units || censusRow.truck_units || tractors;
+  if (pu <= 0) return 'straight';
+  return tractors / pu >= 0.7 ? 'combination' : 'straight';
 }
 
+// ── Safety Event Group lookup ────────────────────────────────────────────────
+// §3.3: Within each BASIC, carriers are assigned to a safety event group based
+// on their inspection/violation count. Percentiles are computed within each
+// group independently.
+
 /**
- * Segment an array of carriers into buckets.
+ * Find which safety event group a carrier belongs to.
  *
- * @param {Array<{ dot: number, vehicleType: string, powerUnits: number, measures: object }>} carriers
- * @returns {Map<string, Array>} segment name → array of carriers in that segment
+ * @param {Array<[number, number]>} groups — [[min, max], ...] boundaries
+ * @param {number} value — carrier's groupBy column value
+ * @returns {number} group index (0-based), or -1 if below minimum
  */
-export function segmentCarriers(carriers) {
-  const segments = new Map();
-  for (const c of carriers) {
-    const seg = segmentCarrier(c);
-    if (!segments.has(seg)) segments.set(seg, []);
-    segments.get(seg).push({ ...c, segment: seg });
+export function findSafetyEventGroup(groups, value) {
+  for (let i = 0; i < groups.length; i++) {
+    const [min, max] = groups[i];
+    if (value >= min && value <= max) return i;
   }
-  return segments;
+  return -1;
 }
 
-// ── Percentile computation ──────────────────────────────────────────────────
-// FMCSA percentile = percentage of carriers in the same segment whose measure
-// is LESS THAN OR EQUAL TO this carrier's measure. Higher = worse.
+// ── Percentile Computation ──────────────────────────────────────────────────
+// §3.3: Within each safety event group, rank carriers by BASIC measure ascending.
+// Percentile = round(100 * count_le / N), where count_le = count of carriers
+// with measure ≤ this carrier's measure. Ties get the same percentile.
+// Higher percentile = worse performance.
 //
-// For a carrier with measure M in a segment of N carriers:
-//   percentile = round(100 * (count of carriers with measure <= M) / N)
-//
-// Carriers with measure = 0 AND at least one inspection get percentile 0
-// (clean — in dataset, all measures zero).
-//
-// Carriers NOT in the SMS dataset get null (not reviewed).
+// Carriers meeting data sufficiency but with measure = 0 get percentile 0 (clean).
 
 /**
- * Compute BASIC percentiles for all carriers in a single segment.
+ * Compute percentiles for a single BASIC across all carriers.
  *
- * Each carrier object must have a `measures` property:
- *   { unsafeDriving: number, crashIndicator: number, hos: number,
- *     vehicleMaintenance: number, driverFitness: number,
- *     controlledSubstances: number, hazmat: number }
- *
- * A null/undefined measure means insufficient data for that BASIC — no
- * percentile is computed (stays null in result).
- *
- * @param {Array<{ dot: number, measures: object, contr_subst_ac?: boolean }>} segmentCarriers
- *   All carriers in one segment
- * @returns {Map<number, { percentiles: object, contr_subst_ac: boolean, segment: string }>}
- *   dot → computed result
+ * @param {Array<object>} smsRows — raw 4y6x-dmck rows (string values)
+ * @param {object} basicDef — entry from BASIC_DEFS
+ * @param {Map<string, string>} segmentMap — dot_number → 'combination'|'straight'
+ * @returns {Map<string, number>} dot_number → percentile (0–100)
  */
-export function computePercentiles(segmentCarriers) {
-  if (!segmentCarriers || segmentCarriers.length === 0) return new Map();
+export function computePercentilesForBasic(smsRows, basicDef, segmentMap) {
+  const result = new Map();
 
-  const segment = segmentCarriers[0]?.segment ?? 'unknown';
-  const results = new Map();
+  // Buckets: segmented BASICs have separate groups per segment,
+  // non-segmented have one set of groups for all carriers.
+  // bucket key → Map<groupIdx, [{dot, measure}]>
+  const buckets = basicDef.segmented
+    ? { combination: new Map(), straight: new Map() }
+    : { all: new Map() };
 
-  // For each BASIC, collect all non-null measures, sort, and rank
-  for (const basicKey of BASIC_KEYS) {
-    // Collect (dot, measure) pairs where measure is not null
-    const pairs = [];
-    for (const c of segmentCarriers) {
-      const m = c.measures?.[basicKey];
-      if (m != null && !isNaN(m)) {
-        pairs.push({ dot: c.dot, measure: Number(m) });
-      }
+  for (const row of smsRows) {
+    const dot = row.dot_number;
+    const groupByVal = parseInt(row[basicDef.groupByCol] || '0', 10);
+    const measure = parseFloat(row[basicDef.measureCol] || '0');
+
+    // Step A — data sufficiency: minimum relevant inspections/events
+    if (groupByVal < basicDef.minElig) continue;
+
+    // Step A — data sufficiency: need at least one violation (for BASICs that require it)
+    if (basicDef.needsViolation) {
+      const violCount = parseInt(row[basicDef.violCountCol] || '0', 10);
+      if (violCount <= 0) continue;
     }
 
-    if (pairs.length === 0) continue;
+    // Carriers meeting eligibility but with measure = 0 → percentile 0 (clean)
+    if (measure <= 0) {
+      result.set(dot, 0);
+      continue;
+    }
 
-    // Sort ascending by measure
-    pairs.sort((a, b) => a.measure - b.measure);
+    // Determine bucket (segment or 'all')
+    const bucketKey = basicDef.segmented
+      ? (segmentMap.get(dot) || 'straight')
+      : 'all';
 
-    const n = pairs.length;
+    // Determine safety event group
+    const groups = basicDef.segmented
+      ? basicDef.groups[bucketKey]
+      : basicDef.groups;
+    const groupIdx = findSafetyEventGroup(groups, groupByVal);
+    if (groupIdx < 0) continue;
 
-    // Build a rank map: for each distinct measure value, the percentile is
-    // round(100 * count_le / n) where count_le = index of last carrier with
-    // that measure + 1
-    // We need "count of carriers with measure <= M" for each M.
-    // Since sorted ascending, for carrier at index i, count_le = i + 1
-    // BUT ties: all carriers with the same measure get the same percentile
-    // (the max index among tied carriers).
+    const bucket = buckets[bucketKey];
+    if (!bucket.has(groupIdx)) bucket.set(groupIdx, []);
+    bucket.get(groupIdx).push({ dot, measure });
+  }
 
-    // Group by measure value
-    let i = 0;
-    while (i < n) {
-      const val = pairs[i].measure;
-      let j = i;
-      while (j < n && pairs[j].measure === val) j++;
-      // All carriers from i to j-1 have the same measure
-      // count_le = j (number of carriers with measure <= val)
-      const pct = Math.round(100 * j / n);
-      for (let k = i; k < j; k++) {
-        const dot = pairs[k].dot;
-        if (!results.has(dot)) {
-          results.set(dot, { percentiles: {}, contr_subst_ac: false, segment });
+  // Rank within each safety event group
+  for (const bucket of Object.values(buckets)) {
+    for (const [, arr] of bucket) {
+      if (arr.length === 0) continue;
+      arr.sort((a, b) => a.measure - b.measure);
+      const n = arr.length;
+      let i = 0;
+      while (i < n) {
+        const val = arr[i].measure;
+        let j = i;
+        while (j < n && arr[j].measure === val) j++;
+        // count_le = j (all carriers up to index j-1 have measure ≤ val)
+        const pct = Math.round(100 * j / n);
+        for (let k = i; k < j; k++) {
+          result.set(arr[k].dot, pct);
         }
-        results.get(dot).percentiles[basicKey] = pct;
+        i = j;
       }
-      i = j;
     }
   }
 
-  // Fill in carriers that had no non-null measures for any BASIC
-  for (const c of segmentCarriers) {
-    if (!results.has(c.dot)) {
-      results.set(c.dot, { percentiles: {}, contr_subst_ac: false, segment });
+  return result;
+}
+
+/**
+ * Compute percentiles for all BASICs and assemble per-carrier results.
+ *
+ * @param {Array<object>} smsRows — raw 4y6x-dmck rows
+ * @param {Map<string, string>} segmentMap — dot_number → segment
+ * @returns {Map<string, object>} dot_number → { percentiles, contr_subst_ac, segment }
+ */
+export function computeAllPercentiles(smsRows, segmentMap) {
+  const results = new Map();
+  const allDots = new Set(smsRows.map(r => r.dot_number));
+
+  // Initialize all carriers
+  for (const dot of allDots) {
+    results.set(dot, {
+      percentiles: {},
+      contr_subst_ac: false,
+      segment: segmentMap.get(dot) || 'straight',
+    });
+  }
+
+  // Compute each BASIC independently
+  for (const basicDef of BASIC_DEFS) {
+    const pctMap = computePercentilesForBasic(smsRows, basicDef, segmentMap);
+    for (const [dot, pct] of pctMap) {
+      if (results.has(dot)) {
+        results.get(dot).percentiles[basicDef.key] = pct;
+      }
     }
-    // Carry over contr_subst_ac flag
-    if (c.contr_subst_ac) {
-      results.get(c.dot).contr_subst_ac = true;
+  }
+
+  // Carry over contr_subst_ac flag from raw data
+  for (const row of smsRows) {
+    const ac = row.contr_subst_ac;
+    if (ac === true || ac === 'true' || ac === 'Y' || ac === 'Yes') {
+      if (results.has(row.dot_number)) {
+        results.get(row.dot_number).contr_subst_ac = true;
+      }
     }
   }
 
@@ -222,7 +303,7 @@ export function computePercentiles(segmentCarriers) {
  * Determine whether a carrier is "clean" (in SMS dataset, all measures zero)
  * versus "not in dataset" (not reviewed).
  *
- * @param {{ in_sms_dataset: boolean, percentiles: object }} estimate
+ * @param {{ in_sms_dataset: boolean, percentiles: object, contr_subst_ac?: boolean }} estimate
  * @returns {'clean' | 'not_reviewed' | 'has_data'}
  */
 export function classifyCarrierSmsStatus(estimate) {
@@ -232,7 +313,6 @@ export function classifyCarrierSmsStatus(estimate) {
   const hasAnyData = BASIC_KEYS.some(k => pcts[k] != null);
   if (!hasAnyData) return 'clean';
 
-  // All percentiles are 0 → clean (in dataset, zero measures)
   const allZero = BASIC_KEYS.every(k => pcts[k] == null || pcts[k] === 0);
   if (allZero && !estimate.contr_subst_ac) return 'clean';
 
@@ -276,6 +356,12 @@ export function capEstimatedAction(tenantAction) {
   return 'hold';
 }
 
+// List of BASIC keys that are informational-only (never trigger HOLD/REJECT).
+// Populated from BASIC_DEFS at module load.
+export const INFORMATIONAL_BASICS = new Set(
+  BASIC_DEFS.filter(b => b.informationalOnly).map(b => b.key)
+);
+
 /**
  * Build the carrier data overlay from SMS estimates for use in the rules engine.
  * Only populates BASIC fields; does not touch insurance, authority, etc.
@@ -292,11 +378,12 @@ export function buildSmsOverlay(estimate, now = new Date()) {
 
   const pcts = {
     unsafeDriving:         estimate.unsafe_driving,
-    crashIndicator:        estimate.crash_indicator,
     hos:                   estimate.hos,
     vehicleMaintenance:    estimate.vehicle_maintenance,
-    driverFitness:         estimate.driver_fitness,
     controlledSubstances:  estimate.controlled_substances,
+    driverFitness:         estimate.driver_fitness,
+    // Not computable from public dataset — always null
+    crashIndicator:        estimate.crash_indicator,
     hazmat:                estimate.hazmat,
   };
 
@@ -306,6 +393,8 @@ export function buildSmsOverlay(estimate, now = new Date()) {
     smsSegment:         estimate.segment,
     smsDatasetAsOf:     estimate.dataset_as_of,
     smsIsEstimated:     true,
+    // BASICs that should be shown on cert but never trigger HOLD/REJECT
+    smsInformationalBasics: [...INFORMATIONAL_BASICS],
   };
 }
 
