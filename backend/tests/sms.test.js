@@ -395,13 +395,28 @@ export async function runAll() {
   // ── buildSmsOverlay ───────────────────────────────────────────────────
 
   results.push(await t('buildSmsOverlay: returns null for not-in-dataset', () => {
-    assert(buildSmsOverlay(null) === null, 'null → null');
-    assert(buildSmsOverlay({ in_sms_dataset: false }) === null, 'not in dataset → null');
+    assert(buildSmsOverlay(null, '2026-11-01') === null, 'null → null');
+    assert(buildSmsOverlay({ in_sms_dataset: false }, '2026-11-01') === null, 'not in dataset → null');
   }));
 
-  results.push(await t('buildSmsOverlay: returns null for stale data', () => {
-    const est = { in_sms_dataset: true, dataset_as_of: '2026-09-01', unsafe_driving: 45 };
-    assert(buildSmsOverlay(est, new Date('2026-11-30')) === null, 'stale → null');
+  results.push(await t('buildSmsOverlay: returns null for stale meta date', () => {
+    const est = { in_sms_dataset: true, unsafe_driving: 45 };
+    // metaAsOf is 2026-09-01, now is 2026-11-30 → >45 days → stale
+    assert(buildSmsOverlay(est, '2026-09-01', new Date('2026-11-30')) === null, 'stale meta → null');
+  }));
+
+  results.push(await t('buildSmsOverlay: fresh meta, stale per-row date → still returns overlay', () => {
+    // Simulates diff-only upsert: row has old dataset_as_of but meta is fresh.
+    // The per-row date is irrelevant — staleness is from meta only.
+    const est = {
+      in_sms_dataset: true,
+      dataset_as_of: '2026-09-01',  // old per-row date (unchanged by diff-only)
+      unsafe_driving: 45,
+    };
+    const metaAsOf = '2026-11-13';  // fresh meta date
+    const overlay = buildSmsOverlay(est, metaAsOf, new Date('2026-11-30'));
+    assert(overlay !== null, 'should return overlay — meta is fresh even though row date is old');
+    assert(overlay.smsDatasetAsOf === '2026-11-13', 'overlay uses meta date, not per-row date');
   }));
 
   results.push(await t('buildSmsOverlay: returns overlay with informational flag', () => {
@@ -418,7 +433,8 @@ export async function runAll() {
       contr_subst_ac: false,
       segment: 'straight',
     };
-    const overlay = buildSmsOverlay(est, new Date('2026-11-30'));
+    const metaAsOf = '2026-11-01';
+    const overlay = buildSmsOverlay(est, metaAsOf, new Date('2026-11-30'));
     assert(overlay !== null, 'should return overlay');
     assert(overlay.smsIsEstimated === true, 'isEstimated');
     assert(overlay.smsEstimatedBasics.unsafeDriving === 45, 'unsafeDriving');
@@ -427,6 +443,7 @@ export async function runAll() {
     assert(overlay.smsEstimatedBasics.crashIndicator === null, 'crashIndicator null');
     assert(overlay.smsEstimatedBasics.hazmat === null, 'hazmat null');
     assert(overlay.smsSegment === 'straight', 'segment');
+    assert(overlay.smsDatasetAsOf === '2026-11-01', 'uses meta date');
     assert(Array.isArray(overlay.smsInformationalBasics), 'has informationalBasics');
     assert(overlay.smsInformationalBasics.includes('driverFitness'),
       'driverFitness in informational list');

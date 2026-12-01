@@ -248,7 +248,9 @@ export async function refreshSmsBasicEstimates(supabase, opts = {}) {
   console.log(`[SMS] Starting SMS basic estimates refresh (RSS ${rss()}MB)`);
 
   // ── 1. rowsUpdatedAt skip check ─────────────────────────────────────────
+  // Also captures the dataset's publication date for dataset_as_of.
   const forced = !!process.env.FORCE_SMS_RELOAD;
+  let datasetPublishedAt = null; // set from Socrata metadata if available
   try {
     const metaRes = await fetch(
       `${SOCRATA_META}/${SMS_DS}.json`,
@@ -257,6 +259,7 @@ export async function refreshSmsBasicEstimates(supabase, opts = {}) {
     if (metaRes.ok) {
       const { rowsUpdatedAt } = await metaRes.json();
       const datasetUpdatedAt = new Date(rowsUpdatedAt * 1000);
+      datasetPublishedAt = datasetUpdatedAt;
       console.log(`[SMS] Socrata rowsUpdatedAt: ${datasetUpdatedAt.toISOString()}`);
 
       if (!dryRun) {
@@ -335,7 +338,8 @@ export async function refreshSmsBasicEstimates(supabase, opts = {}) {
   allAc = null;
   console.log(`[SMS] Freed compact arrays (RSS ${rss()}MB)`);
 
-  const datasetAsOf = new Date().toISOString().slice(0, 10);
+  // Use the Socrata publication date if available; fall back to today.
+  const datasetAsOf = (datasetPublishedAt ?? new Date()).toISOString().slice(0, 10);
 
   // ── 6. Build DB rows, diff, upsert — in chunks to limit peak memory ────
   // Read existing rows for diff

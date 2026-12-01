@@ -370,13 +370,18 @@ export const INFORMATIONAL_BASICS = new Set(
  *
  * Returns null if the carrier is not in the SMS dataset or data is stale.
  *
- * @param {object} estimate — row from sms_basic_estimates
- * @param {Date} [now]      — current date (for testing)
+ * Staleness is checked against metaAsOf (from sms_dataset_meta.dataset_as_of),
+ * NOT the per-row dataset_as_of. Diff-only upserts leave unchanged rows with
+ * the old per-row date, but all rows are valid as long as the meta date is fresh.
+ *
+ * @param {object} estimate       — row from sms_basic_estimates
+ * @param {string|Date} metaAsOf  — sms_dataset_meta.dataset_as_of
+ * @param {Date} [now]            — current date (for testing)
  * @returns {object|null} overlay with BASIC fields + metadata, or null
  */
-export function buildSmsOverlay(estimate, now = new Date()) {
+export function buildSmsOverlay(estimate, metaAsOf, now = new Date()) {
   if (!estimate || !estimate.in_sms_dataset) return null;
-  if (isSmsStale(estimate.dataset_as_of, now)) return null;
+  if (isSmsStale(metaAsOf, now)) return null;
 
   const pcts = {
     unsafeDriving:         estimate.unsafe_driving,
@@ -393,7 +398,7 @@ export function buildSmsOverlay(estimate, now = new Date()) {
     smsEstimatedBasics: pcts,
     smsContrSubstAc:    estimate.contr_subst_ac,  // null = unknown, true/false = known
     smsSegment:         estimate.segment,
-    smsDatasetAsOf:     estimate.dataset_as_of,
+    smsDatasetAsOf:     metaAsOf,
     smsIsEstimated:     true,
     // BASICs that should be shown on cert but never trigger HOLD/REJECT
     smsInformationalBasics: [...INFORMATIONAL_BASICS],
