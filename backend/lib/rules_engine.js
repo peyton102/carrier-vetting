@@ -12,7 +12,6 @@ export const RULES_VERSION = '5';
  *
  * Hardcoded (not in settings):
  *  - Unsatisfactory safety rating → always RED, no override
- *  - Conditional safety rating    → YELLOW (HOLD, manager review)
  *  - Drug/alcohol violation (binary yes/no) → true = always RED, no override
  */
 export const DEFAULT_SETTINGS = {
@@ -63,6 +62,9 @@ export const DEFAULT_SETTINGS = {
   driversPerTruckMax: 3,        // drivers/unit above this → informational note
   // ── Insurance churn ──────────────────────────────────────────────────────
   insurerChurnThreshold: 3,   // distinct insurers in 12mo → HOLD
+  // ── Safety rating — Conditional action ────────────────────────────────────
+  // 'reject' = RED (no override), 'hold' = YELLOW (manager review)
+  safetyRatingConditionalAction: 'reject',
   // ── Alert email recipients ────────────────────────────────────────────────
   alertRecipients: '',
 };
@@ -297,9 +299,13 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
   if (normalizedRating === 'unsatisfactory') {
     red.push('FMCSA safety rating is Unsatisfactory — automatic disqualification, no override');
   }
-  // Conditional → HOLD for manager review (not auto-reject — carriers can operate legally under a Conditional rating).
+  // Conditional safety rating — tenant-configurable action ('reject' or 'hold').
   if (normalizedRating === 'conditional') {
-    yellow.push('FMCSA safety rating is Conditional — manager review required before booking');
+    if (cfg.safetyRatingConditionalAction === 'hold') {
+      yellow.push('FMCSA safety rating is Conditional — manager review required before booking');
+    } else {
+      red.push('FMCSA safety rating is Conditional — automatic disqualification, no override');
+    }
   }
   // Unrecognized value → never a silent pass; note it so the dispatcher/manager sees it.
   if (normalizedRating === 'unknown') {

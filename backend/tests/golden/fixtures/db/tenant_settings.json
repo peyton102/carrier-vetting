@@ -30,5 +30,6 @@
   "mileage_per_unit_min": 1000,
   "mileage_per_unit_max": 250000,
   "drivers_per_truck_max": 3,
-  "insurer_churn_threshold": 3
+  "insurer_churn_threshold": 3,
+  "safety_rating_conditional_action": "reject"
 }

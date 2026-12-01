@@ -195,14 +195,27 @@ export async function runAll() {
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));
 
-  // 5. Conditional safety rating → HOLD (manager review)
-  results.push(await t('Conditional safety rating → HOLD canOverride:true', async () => {
+  // 5. Conditional safety rating — default action is 'reject'
+  results.push(await t('Conditional safety rating (default) → REJECT canOverride:false', async () => {
     const d = { ...CLEAN, safetyRating: 'Conditional' };
     const r = runVettingRules(d, CFG);
+    assert(r.verdict === 'REJECT', `want REJECT, got ${r.verdict}`);
+    assert(r.reasons.some(s => s.includes('Conditional')),
+      `Conditional reason not found: ${r.reasons.join('; ')}`);
+    assert(r.canOverride === false, 'Conditional (reject action) must set canOverride:false');
+    const pdfErr = await checkPdf(d, r);
+    assert(!pdfErr, `PDF: ${pdfErr}`);
+  }));
+
+  // 5a. Conditional safety rating — tenant sets action to 'hold'
+  results.push(await t('Conditional safety rating (hold action) → HOLD canOverride:true', async () => {
+    const d = { ...CLEAN, safetyRating: 'Conditional' };
+    const holdCfg = { ...CFG, safetyRatingConditionalAction: 'hold' };
+    const r = runVettingRules(d, holdCfg);
     assert(r.verdict === 'HOLD', `want HOLD, got ${r.verdict}`);
     assert(r.reasons.some(s => s.includes('Conditional')),
       `Conditional reason not found: ${r.reasons.join('; ')}`);
-    assert(r.canOverride === true, 'Conditional must allow override (HOLD, not REJECT)');
+    assert(r.canOverride === true, 'Conditional (hold action) must allow override');
     const pdfErr = await checkPdf(d, r);
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));
@@ -219,11 +232,11 @@ export async function runAll() {
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));
 
-  // 5b. Conditional via single-letter code 'C' → HOLD
-  results.push(await t('Safety rating code "C" → HOLD', async () => {
+  // 5b. Conditional via single-letter code 'C' → REJECT (default action)
+  results.push(await t('Safety rating code "C" → REJECT', async () => {
     const d = { ...CLEAN, safetyRating: 'C' };
     const r = runVettingRules(d, CFG);
-    assert(r.verdict === 'HOLD', `want HOLD, got ${r.verdict}`);
+    assert(r.verdict === 'REJECT', `want REJECT, got ${r.verdict}`);
     assert(r.reasons.some(s => s.includes('Conditional')),
       `Conditional reason not found: ${r.reasons.join('; ')}`);
   }));
@@ -1230,16 +1243,16 @@ export async function runAll() {
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));
 
-  // FP-COND. Conditional safety rating auto-filled → HOLD
-  results.push(await t('full /run path: Conditional safety rating auto-filled → HOLD canOverride:true', async () => {
+  // FP-COND. Conditional safety rating auto-filled → REJECT (default action)
+  results.push(await t('full /run path: Conditional safety rating auto-filled → REJECT canOverride:false', async () => {
     const r = runPath({
       safetyRating: { value: 'Conditional', sourceLabel: 'FMCSA' },
     });
-    assert(r.verdict === 'HOLD',
-      `want HOLD for Conditional, got ${r.verdict}: ${r.reasons.join('; ')}`);
+    assert(r.verdict === 'REJECT',
+      `want REJECT for Conditional, got ${r.verdict}: ${r.reasons.join('; ')}`);
     assert(r.reasons.some(s => s.includes('Conditional')),
       `Conditional reason must fire: ${r.reasons.join('; ')}`);
-    assert(r.canOverride === true, 'Conditional must allow override (HOLD)');
+    assert(r.canOverride === false, 'Conditional (default reject) must set canOverride:false');
     const pdfErr = await checkPdf({ ...CLEAN, safetyRating: 'Conditional' }, r);
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));

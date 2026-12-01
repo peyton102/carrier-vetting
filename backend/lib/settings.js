@@ -41,6 +41,7 @@ export function rowToCfg(row) {
     bipdCancelDays:                         row.bipd_cancel_days,
     chameleonLookbackDays:                  row.chameleon_lookback_days,
     insurerChurnThreshold:                  row.insurer_churn_threshold,
+    safetyRatingConditionalAction:          row.safety_rating_conditional_action,
     alertRecipients:                        row.alert_recipients ?? '',
     mileagePerUnitMin:                      row.mileage_per_unit_min,
     mileagePerUnitMax:                      row.mileage_per_unit_max,
