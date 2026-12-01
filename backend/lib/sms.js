@@ -265,11 +265,12 @@ export function computeAllPercentiles(smsRows, segmentMap) {
   const results = new Map();
   const allDots = new Set(smsRows.map(r => r.dot_number));
 
-  // Initialize all carriers
+  // Initialize all carriers — contr_subst_ac starts null (unknown);
+  // only set to true when the raw dataset confirms it.
   for (const dot of allDots) {
     results.set(dot, {
       percentiles: {},
-      contr_subst_ac: false,
+      contr_subst_ac: null,
       segment: segmentMap.get(dot) || 'straight',
     });
   }
@@ -284,13 +285,14 @@ export function computeAllPercentiles(smsRows, segmentMap) {
     }
   }
 
-  // Carry over contr_subst_ac flag from raw data
+  // Carry over contr_subst_ac flag from raw data.
+  // null = unknown (column absent); true/false = known value from dataset.
   for (const row of smsRows) {
     const ac = row.contr_subst_ac;
-    if (ac === true || ac === 'true' || ac === 'Y' || ac === 'Yes') {
-      if (results.has(row.dot_number)) {
-        results.get(row.dot_number).contr_subst_ac = true;
-      }
+    if (ac == null) continue; // field absent in row → stays null (unknown)
+    if (results.has(row.dot_number)) {
+      results.get(row.dot_number).contr_subst_ac =
+        ac === true || ac === 'true' || ac === 'Y' || ac === 'Yes';
     }
   }
 
@@ -389,7 +391,7 @@ export function buildSmsOverlay(estimate, now = new Date()) {
 
   return {
     smsEstimatedBasics: pcts,
-    smsContrSubstAc:    estimate.contr_subst_ac ?? false,
+    smsContrSubstAc:    estimate.contr_subst_ac,  // null = unknown, true/false = known
     smsSegment:         estimate.segment,
     smsDatasetAsOf:     estimate.dataset_as_of,
     smsIsEstimated:     true,
@@ -400,12 +402,12 @@ export function buildSmsOverlay(estimate, now = new Date()) {
 
 // ── Size estimation ─────────────────────────────────────────────────────────
 // The SMS dataset has ~550K active carriers. Each sms_basic_estimates row:
-//   dot_number (int, 4B) + in_sms_dataset (bool, 1B) + 7 smallint (14B) +
-//   contr_subst_ac (bool, 1B) + segment (text, ~15B avg) +
-//   dataset_as_of (date, 4B) + computed_at (timestamptz, 8B) = ~47B per row
-//   + Postgres tuple overhead ~23B + index ~16B = ~86B per row
+//   dot_number (text, ~8B avg) + in_sms_dataset (bool, 1B) + 7 smallint (14B) +
+//   contr_subst_ac (bool nullable, 1B) + segment (text, ~12B avg) +
+//   dataset_as_of (date, 4B) + computed_at (timestamptz, 8B) = ~48B per row
+//   + Postgres tuple overhead ~23B + PK index ~20B = ~91B per row
 //
-// 550K rows × 86B ≈ 47 MB on disk
+// 550K rows × 91B ≈ 50 MB on disk
 // With TOAST and index: estimate ~60–80 MB total
 //
 // sms_dataset_meta: single row, negligible

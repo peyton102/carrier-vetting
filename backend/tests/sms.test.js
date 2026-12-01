@@ -311,14 +311,22 @@ export async function runAll() {
     assert(all.get('1').segment === 'straight', 'segment');
   }));
 
-  results.push(await t('computeAllPercentiles: contr_subst_ac flag carried through', () => {
+  results.push(await t('computeAllPercentiles: contr_subst_ac tri-state (true/false/null)', () => {
+    const rowNoField = { dot_number: '3', insp_total: '1', driver_insp_total: '1',
+      vehicle_insp_total: '1', unsafe_driv_measure: '0', unsafe_driv_insp_w_viol: '0',
+      hos_driv_measure: '0', hos_driv_insp_w_viol: '0', veh_maint_measure: '0',
+      veh_maint_insp_w_viol: '0', driv_fit_measure: '0', driv_fit_insp_w_viol: '0',
+      contr_subst_measure: '0', contr_subst_insp_w_viol: '0' };
+    // contr_subst_ac deliberately omitted → null (unknown)
     const rows = [
       makeRow(1, { contr_subst_ac: 'Y' }),
       makeRow(2, { contr_subst_ac: 'N' }),
+      rowNoField,
     ];
     const all = computeAllPercentiles(rows, new Map());
-    assert(all.get('1').contr_subst_ac === true, 'dot 1 contr_subst_ac');
-    assert(all.get('2').contr_subst_ac === false, 'dot 2 contr_subst_ac');
+    assert(all.get('1').contr_subst_ac === true, 'Y → true');
+    assert(all.get('2').contr_subst_ac === false, 'N → false');
+    assert(all.get('3').contr_subst_ac === null, 'absent → null (unknown)');
   }));
 
   // ── Clean carrier detection ───────────────────────────────────────────

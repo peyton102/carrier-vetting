@@ -23,7 +23,7 @@ ALTER TABLE sms_dataset_meta ENABLE ROW LEVEL SECURITY;
 -- ── Per-carrier BASIC estimates ─────────────────────────────────────────────
 
 CREATE TABLE IF NOT EXISTS sms_basic_estimates (
-  dot_number          int         PRIMARY KEY,
+  dot_number          text        PRIMARY KEY,               -- matches tenants/vetting_logs DOT type
   -- Presence flags
   in_sms_dataset      boolean     NOT NULL DEFAULT false,    -- true = DOT appeared in SMS file
   -- BASIC percentiles (0–100, null = not enough data for that BASIC)
@@ -35,9 +35,10 @@ CREATE TABLE IF NOT EXISTS sms_basic_estimates (
   controlled_substances smallint,
   hazmat              smallint,
   -- FMCSA binary flag: controlled substance / alcohol acute violation
-  contr_subst_ac      boolean     NOT NULL DEFAULT false,
+  -- null = unknown (dataset didn't include this carrier or field was absent)
+  contr_subst_ac      boolean,
   -- Segment info (used for percentile computation)
-  segment             text,                                  -- e.g. 'straight_small'
+  segment             text,                                  -- 'combination' | 'straight'
   -- Timestamps
   dataset_as_of       date        NOT NULL,                  -- matches sms_dataset_meta row
   computed_at         timestamptz NOT NULL DEFAULT now()
@@ -45,8 +46,7 @@ CREATE TABLE IF NOT EXISTS sms_basic_estimates (
 
 ALTER TABLE sms_basic_estimates ENABLE ROW LEVEL SECURITY;
 
--- Index for quick "is this DOT in the dataset?" lookups during vetting
-CREATE INDEX IF NOT EXISTS idx_sms_basic_dot ON sms_basic_estimates (dot_number);
+-- dot_number PK already provides the lookup index — no separate index needed.
 
 -- Index for staleness queries (find all rows older than current dataset)
 CREATE INDEX IF NOT EXISTS idx_sms_basic_as_of ON sms_basic_estimates (dataset_as_of);
