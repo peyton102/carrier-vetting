@@ -4,15 +4,15 @@
 // property carriers. Tenants may adjust any value from the Settings page.
 
 // Increment when verdict logic changes so stored records can be identified.
-export const RULES_VERSION = '4';
+export const RULES_VERSION = '5';
 
 /**
  * Default settings — FMCSA SMS percentile intervention thresholds.
  * Applied when a tenant has no saved settings yet.
  *
  * Hardcoded (not in settings):
- *  - Conditional safety rating  → always RED, no override
  *  - Unsatisfactory safety rating → always RED, no override
+ *  - Conditional safety rating    → YELLOW (HOLD, manager review)
  *  - Drug/alcohol violation (binary yes/no) → true = always RED, no override
  */
 export const DEFAULT_SETTINGS = {
@@ -272,9 +272,19 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
     : null;
 
   const status    = (d.authorityStatus    ?? '').toLowerCase();
-  const rawRating = (d.safetyRating       ?? '').toLowerCase().replace(/\//g, '').replace(/\s/g, '');
   const grade     = (d.carrierAssureGrade ?? '').toUpperCase();
-  const isUnrated = ['none', 'unrated', 'noneunrated', ''].includes(rawRating);
+
+  // Normalize safety rating — handles full words, single-letter codes, and None/Unrated.
+  const safetyRatingRaw = (d.safetyRating ?? '').trim();
+  const ratingKey       = safetyRatingRaw.toLowerCase().replace(/[/\s]/g, '');
+  const normalizedRating = (() => {
+    if (['u', 'unsatisfactory'].includes(ratingKey)) return 'unsatisfactory';
+    if (['c', 'conditional'].includes(ratingKey))    return 'conditional';
+    if (['s', 'satisfactory'].includes(ratingKey))   return 'satisfactory';
+    if (['', 'none', 'unrated', 'noneunrated', 'notrated'].includes(ratingKey)) return 'unrated';
+    return 'unknown';
+  })();
+  const isUnrated = normalizedRating === 'unrated' || normalizedRating === 'unknown';
 
   // ── RED — Immediate REJECT (no override path) ────────────────────────────
 
@@ -283,11 +293,17 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
     red.push(`Operating authority is ${d.authorityStatus} — carrier cannot operate legally`);
   }
 
-  // FMCSA safety rating — Conditional and Unsatisfactory are hardcoded REJECT.
-  // These are non-negotiable safety requirements; no tenant setting can disable them.
-  if (!isUnrated) {
-    if (rawRating === 'conditional')    red.push('FMCSA safety rating is Conditional — automatic disqualification, no override');
-    if (rawRating === 'unsatisfactory') red.push('FMCSA safety rating is Unsatisfactory — automatic disqualification, no override');
+  // FMCSA safety rating — Unsatisfactory is a hardcoded REJECT, no override.
+  if (normalizedRating === 'unsatisfactory') {
+    red.push('FMCSA safety rating is Unsatisfactory — automatic disqualification, no override');
+  }
+  // Conditional → HOLD for manager review (not auto-reject — carriers can operate legally under a Conditional rating).
+  if (normalizedRating === 'conditional') {
+    yellow.push('FMCSA safety rating is Conditional — manager review required before booking');
+  }
+  // Unrecognized value → never a silent pass; note it so the dispatcher/manager sees it.
+  if (normalizedRating === 'unknown') {
+    notes.push(`Safety rating not reviewed (unrecognized value: "${safetyRatingRaw}")`);
   }
 
   // Drug/alcohol violation — hardcoded REJECT, no override, no configurable threshold

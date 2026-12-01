@@ -211,6 +211,13 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
         const isSwActive = swVal.startsWith('active');
         if (isExistingBad && isSwActive) continue;  // keep stricter FMCSA value
       }
+      // Safety rating: worse rating from ANY source must win.
+      // SW 'None/Unrated' must never overwrite FMCSA's 'Conditional' or 'Unsatisfactory'.
+      if (field === 'safetyRating') {
+        const existingRank = _RATING_RANK[autoFilled.safetyRating?.value] ?? 0;
+        const swRank       = _RATING_RANK[String(sw[field] ?? '')] ?? 0;
+        if (swRank <= existingRank) continue;  // keep stricter (higher-ranked) value
+      }
       const val = sw[field];
       if (val !== '' && val != null && val !== false) {
         const dateVal = DATE_FIELDS.has(field) ? sanitizeDate(val) : val;

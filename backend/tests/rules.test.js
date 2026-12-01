@@ -195,14 +195,14 @@ export async function runAll() {
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));
 
-  // 5. Conditional safety rating → REJECT, no override
-  results.push(await t('Conditional safety rating → REJECT canOverride:false', async () => {
+  // 5. Conditional safety rating → HOLD (manager review)
+  results.push(await t('Conditional safety rating → HOLD canOverride:true', async () => {
     const d = { ...CLEAN, safetyRating: 'Conditional' };
     const r = runVettingRules(d, CFG);
-    assert(r.verdict === 'REJECT', `want REJECT, got ${r.verdict}`);
+    assert(r.verdict === 'HOLD', `want HOLD, got ${r.verdict}`);
     assert(r.reasons.some(s => s.includes('Conditional')),
       `Conditional reason not found: ${r.reasons.join('; ')}`);
-    assert(r.canOverride === false, 'Conditional must set canOverride:false');
+    assert(r.canOverride === true, 'Conditional must allow override (HOLD, not REJECT)');
     const pdfErr = await checkPdf(d, r);
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));
@@ -217,6 +217,74 @@ export async function runAll() {
     assert(r.canOverride === false, 'Unsatisfactory must set canOverride:false');
     const pdfErr = await checkPdf(d, r);
     assert(!pdfErr, `PDF: ${pdfErr}`);
+  }));
+
+  // 5b. Conditional via single-letter code 'C' → HOLD
+  results.push(await t('Safety rating code "C" → HOLD', async () => {
+    const d = { ...CLEAN, safetyRating: 'C' };
+    const r = runVettingRules(d, CFG);
+    assert(r.verdict === 'HOLD', `want HOLD, got ${r.verdict}`);
+    assert(r.reasons.some(s => s.includes('Conditional')),
+      `Conditional reason not found: ${r.reasons.join('; ')}`);
+  }));
+
+  // 5c. Unsatisfactory via single-letter code 'U' → REJECT
+  results.push(await t('Safety rating code "U" → REJECT', async () => {
+    const d = { ...CLEAN, safetyRating: 'U' };
+    const r = runVettingRules(d, CFG);
+    assert(r.verdict === 'REJECT', `want REJECT, got ${r.verdict}`);
+    assert(r.reasons.some(s => s.includes('Unsatisfactory')),
+      `Unsatisfactory reason not found: ${r.reasons.join('; ')}`);
+  }));
+
+  // 5d. Satisfactory → no flag, APPROVE
+  results.push(await t('Safety rating "Satisfactory" → no flag', async () => {
+    const d = { ...CLEAN, safetyRating: 'Satisfactory' };
+    const r = runVettingRules(d, CFG);
+    assert(r.verdict === 'APPROVE', `want APPROVE, got ${r.verdict}: ${r.reasons.join('; ')}`);
+    assert(!r.reasons.some(s => s.toLowerCase().includes('safety rating')),
+      `safety rating reason should not exist: ${r.reasons.join('; ')}`);
+  }));
+
+  // 5e. Satisfactory via code 'S' → no flag
+  results.push(await t('Safety rating code "S" → no flag', async () => {
+    const d = { ...CLEAN, safetyRating: 'S' };
+    const r = runVettingRules(d, CFG);
+    assert(r.verdict === 'APPROVE', `want APPROVE, got ${r.verdict}: ${r.reasons.join('; ')}`);
+  }));
+
+  // 5f. None/Unrated → no flag
+  results.push(await t('Safety rating "None/Unrated" → no flag', async () => {
+    const d = { ...CLEAN, safetyRating: 'None/Unrated' };
+    const r = runVettingRules(d, CFG);
+    assert(!r.reasons.some(s => s.toLowerCase().includes('safety rating')),
+      `safety rating reason should not exist: ${r.reasons.join('; ')}`);
+  }));
+
+  // 5g. Unrecognized value → note (never silent pass)
+  results.push(await t('Unrecognized safety rating → note, not silent pass', async () => {
+    const d = { ...CLEAN, safetyRating: 'Some Weird Value' };
+    const r = runVettingRules(d, CFG);
+    assert(r.notes.some(s => s.includes('unrecognized') && s.includes('Some Weird Value')),
+      `unrecognized note not found in notes: ${r.notes.join('; ')}`);
+  }));
+
+  // 5h. SW "None/Unrated" must NOT overwrite FMCSA "Conditional" in merge
+  results.push(await t('Merge: SW None/Unrated cannot overwrite FMCSA Conditional', async () => {
+    const { mergeResults } = await import('../lib/lookup_merge.js');
+    const fmcsa = {
+      cannotVerify: false,
+      filledFields: ['safetyRating'],
+      safetyRating: 'Conditional',
+    };
+    const sw = {
+      ok: true,
+      filledFields: ['safetyRating'],
+      safetyRating: 'None/Unrated',
+    };
+    const { autoFilled } = mergeResults({ fmcsa, sw });
+    assert(autoFilled.safetyRating?.value === 'Conditional',
+      `want Conditional, got ${autoFilled.safetyRating?.value}`);
   }));
 
   // 7. Drug/alcohol blank (null) → HOLD, never APPROVE
@@ -1162,16 +1230,16 @@ export async function runAll() {
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));
 
-  // FP-COND. Conditional safety rating auto-filled → REJECT
-  results.push(await t('full /run path: Conditional safety rating auto-filled → REJECT canOverride:false', async () => {
+  // FP-COND. Conditional safety rating auto-filled → HOLD
+  results.push(await t('full /run path: Conditional safety rating auto-filled → HOLD canOverride:true', async () => {
     const r = runPath({
       safetyRating: { value: 'Conditional', sourceLabel: 'FMCSA' },
     });
-    assert(r.verdict === 'REJECT',
-      `want REJECT for Conditional, got ${r.verdict}: ${r.reasons.join('; ')}`);
+    assert(r.verdict === 'HOLD',
+      `want HOLD for Conditional, got ${r.verdict}: ${r.reasons.join('; ')}`);
     assert(r.reasons.some(s => s.includes('Conditional')),
       `Conditional reason must fire: ${r.reasons.join('; ')}`);
-    assert(r.canOverride === false, 'Conditional must set canOverride:false');
+    assert(r.canOverride === true, 'Conditional must allow override (HOLD)');
     const pdfErr = await checkPdf({ ...CLEAN, safetyRating: 'Conditional' }, r);
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));

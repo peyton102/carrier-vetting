@@ -90,12 +90,15 @@ function normalizeAuthority(commonAuth, contractAuth, revocation) {
   return '';
 }
 
-// Normalize SW safety rating strings → vetting form values
+// Normalize SW safety rating strings → vetting form values.
+// Handles full words, single-letter FMCSA codes, and case variations.
 function normalizeSafetyRating(raw) {
-  const r = (raw || '').toLowerCase().trim();
-  if (r === 'satisfactory')   return 'Satisfactory';
-  if (r === 'conditional')    return 'Conditional';
-  if (r === 'unsatisfactory') return 'Unsatisfactory';
+  const r = (raw || '').trim();
+  const lower = r.toLowerCase();
+  const upper = r.toUpperCase();
+  if (upper === 'S' || (lower.includes('satisfactory') && !lower.includes('un'))) return 'Satisfactory';
+  if (upper === 'U' || lower.includes('unsatisfactory')) return 'Unsatisfactory';
+  if (upper === 'C' || lower.includes('conditional'))    return 'Conditional';
   return 'None/Unrated';  // "Not Rated", blank, or unknown
 }
 
