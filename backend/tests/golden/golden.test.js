@@ -15,6 +15,7 @@ import { mergeResults, applyToSubmission, detectEdits } from '../../lib/lookup_m
 import { runVettingRules, DEFAULT_SETTINGS } from '../../lib/rules_engine.js';
 import { generateVettingPDF } from '../../lib/pdf_generator.js';
 import { rowToCfg } from '../../lib/settings.js';
+import { buildSmsOverlay } from '../../lib/sms.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURES  = join(__dirname, 'fixtures');
@@ -31,6 +32,11 @@ const SETTINGS_ROW       = loadJson(join(DB_DIR, 'tenant_settings.json'));
 const INSUR_CANCELLATIONS = loadJson(join(DB_DIR, 'insurance_cancellations.json')) || [];
 const ENFORCEMENT        = loadJson(join(DB_DIR, 'enforcement.json')) || {};
 const OOS_AVERAGES       = loadJson(join(DB_DIR, 'oos_averages.json'));
+const SMS_META           = loadJson(join(DB_DIR, 'sms_dataset_meta.json'));
+const SMS_ESTIMATES_RAW  = loadJson(join(DB_DIR, 'sms_basic_estimates.json'));
+const SMS_ESTIMATES      = new Map(
+  (SMS_ESTIMATES_RAW?.rows ?? []).map(r => [r.dot_number, r])
+);
 
 // Build settings: DB row -> rowToCfg -> merge with defaults.
 // Filter out undefined values so they don't override defaults (matches production behavior
@@ -514,6 +520,13 @@ async function runPipeline(dot, mode, fixtureDir) {
       sw = parseSaferWatchXml(swXml);
     }
 
+    // 5b. SMS BASIC estimates (from fixtures, same logic as lookup.js)
+    let sms = null;
+    const smsEstRow = SMS_ESTIMATES.get(dot);
+    if (smsEstRow && SMS_META) {
+      sms = buildSmsOverlay(smsEstRow, SMS_META.dataset_as_of);
+    }
+
     // 6. Merge
     const { autoFilled, fieldSources, serverFields } = mergeResults({
       fmcsa: fmcsaCannotVerify ? null : fmcsa,
@@ -521,6 +534,7 @@ async function runPipeline(dot, mode, fixtureDir) {
       insurance,
       chameleon,
       swNotConnected,
+      sms,
     });
 
     // 7. Inject national average OOS cache
@@ -553,6 +567,9 @@ async function runPipeline(dot, mode, fixtureDir) {
     }
     if (serverFields.swDrugAlcohol?.source) {
       browserData.drugAlcoholSource = serverFields.swDrugAlcohol.source;
+    }
+    if (serverFields.smsDrugAlcohol?.source) {
+      browserData.drugAlcoholSource = serverFields.smsDrugAlcohol.source;
     }
     // Fixed dispatcher inputs
     if (!browserData.dispatcherPhone && fmcsa?.phone) browserData.dispatcherPhone = fmcsa.phone;

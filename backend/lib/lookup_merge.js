@@ -82,7 +82,7 @@ function sanitizeDate(val) {
 //
 // All four objects together represent the server's authoritative view of the carrier.
 // ─────────────────────────────────────────────────────────────────────────────
-export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected = false }) {
+export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected = false, sms = null }) {
   const autoFilled   = {};  // { field: { value: string, sourceLabel } }
   const fieldSources = {};  // { field: 'fmcsa' | 'saferwatch' | ... }
   const serverFields = {};  // complex non-scalar fields, applied verbatim
@@ -349,6 +349,77 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
     }
   }
 
+  // ── SMS BASIC Estimates ────────────────────────────────────────────────────
+  // sms is the result of buildSmsOverlay() — null when DOT not in dataset or stale.
+  if (sms?.smsIsEstimated) {
+    const pcts = sms.smsEstimatedBasics ?? {};
+    const monthLabel = (() => {
+      if (!sms.smsDatasetAsOf) return '';
+      const d = new Date(sms.smsDatasetAsOf);
+      if (isNaN(d.getTime())) return '';
+      return d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+    })();
+    const smsSourceLabel = `Estimated, FMCSA SMS ${monthLabel} (Torevez)`;
+
+    // Map SMS BASIC keys → form field names
+    const SMS_BASIC_MAP = {
+      unsafeDriving:        'unsafeDrivingBasic',
+      hos:                  'hosBasic',
+      vehicleMaintenance:   'vehicleMaintenanceBasic',
+      controlledSubstances: 'controlledSubstancesBasic',  // not a standard form field, skip
+      driverFitness:        'driverFitnessBasic',
+    };
+
+    // Detect clean carrier: in SMS dataset, all computable percentiles null or zero
+    const computableKeys = ['unsafeDriving', 'hos', 'vehicleMaintenance', 'driverFitness'];
+    const isClean = computableKeys.every(k => pcts[k] == null || pcts[k] === 0)
+                 && !sms.smsContrSubstAc;
+
+    if (swNotConnected) {
+      // No-SW mode: fill BASICs into autoFilled (never overwrite SW values)
+      for (const [smsKey, formField] of Object.entries(SMS_BASIC_MAP)) {
+        if (formField === 'controlledSubstancesBasic') continue; // CS handled via drugAlcohol
+        const pct = pcts[smsKey];
+        // Fill non-null percentiles; for clean carriers, fill computable BASICs as 0
+        const val = pct != null ? pct : (isClean && computableKeys.includes(smsKey) ? 0 : null);
+        if (val != null && !autoFilled[formField]) {
+          setScalar(formField, String(val), 'sms', smsSourceLabel);
+        }
+      }
+
+      // Drug/alcohol from contr_subst_ac
+      if (!autoFilled.drugAlcoholViolation) {
+        if (sms.smsContrSubstAc === true) {
+          setScalar('drugAlcoholViolation', true, 'sms', smsSourceLabel);
+          serverFields.smsDrugAlcohol = {
+            value: true,
+            source: `Auto-filled from FMCSA SMS dataset — acute controlled substance/alcohol violation flag`,
+          };
+        } else if (sms.smsContrSubstAc === false) {
+          setScalar('drugAlcoholViolation', false, 'sms', smsSourceLabel);
+          serverFields.smsDrugAlcohol = {
+            value: false,
+            source: `Auto-filled from FMCSA SMS dataset — no acute violation flag`,
+          };
+        }
+        // null = unknown → leave drugAlcoholViolation unset (existing HOLD stays)
+      }
+
+      // Propagate SMS metadata for rules engine
+      serverFields.smsIsEstimated          = true;
+      serverFields.smsDatasetAsOf          = sms.smsDatasetAsOf;
+      serverFields.smsInformationalBasics  = sms.smsInformationalBasics ?? [];
+    }
+
+    // Always store estimates in serverFields for accuracy tracking (SW tenants too)
+    serverFields.smsEstimates = {
+      percentiles:    pcts,
+      contrSubstAc:   sms.smsContrSubstAc,
+      segment:        sms.smsSegment,
+      datasetAsOf:    sms.smsDatasetAsOf,
+    };
+  }
+
   // ── Insurance ──────────────────────────────────────────────────────────────
   if (insurance && !insurance.notReviewed) {
     const pending = insurance.bipdCancelPending ?? false;
@@ -551,13 +622,17 @@ export function applyToSubmission(savedLookup, browserBody) {
   for (const f of ['oosWinLabel','truckOosPctAlt','truckOosPctAltSrc','driverOosPctAlt','driverOosPctAltSrc',
                    'driverInspections24mo','_basicSufficiency',
                    'insuranceHistoryNotReviewed','insuranceHistoryIncomplete','sourceErrors','lookupSourceFailures',
-                   'nationalAvgOosCached','swNotConnected','authorityReinstatementNote']) {
+                   'nationalAvgOosCached','swNotConnected','authorityReinstatementNote',
+                   'smsIsEstimated','smsDatasetAsOf','smsInformationalBasics']) {
     if (serverFields[f] !== undefined) data[f] = serverFields[f];
   }
 
   // drugAlcohol source text (for PDF)
   if (serverFields.swDrugAlcohol?.source) {
     data.drugAlcoholSource = serverFields.swDrugAlcohol.source;
+  }
+  if (serverFields.smsDrugAlcohol?.source) {
+    data.drugAlcoholSource = serverFields.smsDrugAlcohol.source;
   }
 
   // Replace browser's _autoFilled with server's authoritative version

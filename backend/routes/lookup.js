@@ -14,6 +14,7 @@ import { swLookup, resolveSwKeys } from './saferwatch.js';
 import { insuranceLookup }        from './insurance.js';
 import { chameleonLookup }        from './chameleon.js';
 import { mergeResults }           from '../lib/lookup_merge.js';
+import { buildSmsOverlay }       from '../lib/sms.js';
 import { requireActive }          from '../middleware/requireActive.js';
 
 const router = express.Router();
@@ -166,6 +167,22 @@ router.post('/', requireActive, async (req, res, next) => {
       }
     }
 
+    // ── 2c. SMS BASIC estimates (from pre-computed sms_basic_estimates table) ──
+    let sms = null;
+    try {
+      const supabaseSms = getSupabase();
+      const [metaRes, estRes] = await Promise.all([
+        supabaseSms.from('sms_dataset_meta').select('dataset_as_of').eq('id', 'current').maybeSingle(),
+        supabaseSms.from('sms_basic_estimates').select('*').eq('dot_number', resolvedDot).maybeSingle(),
+      ]);
+      const metaAsOf = metaRes.data?.dataset_as_of ?? null;
+      if (estRes.data) {
+        sms = buildSmsOverlay(estRes.data, metaAsOf);
+      }
+    } catch (e) {
+      console.warn(`[LOOKUP] SMS estimate query failed for DOT ${resolvedDot}: ${e.message}`);
+    }
+
     // ── 3. Merge results (server-side applyLookupResults equivalent) ──────────
     const { autoFilled, fieldSources, serverFields } = mergeResults({
       fmcsa:      fmcsaCannotVerify ? null : fmcsa,
@@ -173,6 +190,7 @@ router.post('/', requireActive, async (req, res, next) => {
       insurance,
       chameleon,
       swNotConnected,
+      sms,
     });
 
     // Track which secondary sources failed entirely (Promise rejected, not just empty data).

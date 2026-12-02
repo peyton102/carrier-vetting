@@ -1,0 +1,7 @@
+{
+  "_comment": "Fixture: sms_dataset_meta single row — dataset_as_of within 45 days of capture date (2026-11-24)",
+  "id": "current",
+  "dataset_as_of": "2026-11-15",
+  "carrier_count": 550000,
+  "computed_at": "2026-11-16T00:00:00Z"
+}

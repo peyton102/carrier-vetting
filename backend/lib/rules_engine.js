@@ -500,14 +500,28 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
   }
 
   // CSA BASIC checks — 7 BASICs (Controlled Substances replaced by binary flag above)
+  // When BASICs are SMS estimates (smsIsEstimated), cap action at HOLD (never REJECT).
+  // Informational-only BASICs from SMS (e.g. driverFitness) are skipped entirely.
+  const smsEstimated       = !!d.smsIsEstimated;
+  const smsInfoBasics      = new Set(d.smsInformationalBasics ?? []);
+  const capAction = (action, smsKey) => {
+    if (!smsEstimated) return action;
+    if (smsInfoBasics.has(smsKey)) return 'skip';
+    return 'hold';
+  };
+
   if (runBASICChecks) {
-    checkBasic(red, yellow, d.unsafeDrivingBasic,         cfg.basicUnsafeDrivingThreshold,         cfg.basicUnsafeDrivingAction,         'Unsafe Driving');
+    checkBasic(red, yellow, d.unsafeDrivingBasic,         cfg.basicUnsafeDrivingThreshold,         capAction(cfg.basicUnsafeDrivingAction, 'unsafeDriving'),         'Unsafe Driving');
     checkBasic(red, yellow, d.crashIndicatorBasic,        cfg.basicCrashIndicatorThreshold,        cfg.basicCrashIndicatorAction,        'Crash Indicator');
-    checkBasic(red, yellow, d.hosBasic,                   cfg.basicHosThreshold,                   cfg.basicHosAction,                   'Hours of Service');
-    checkBasic(red, yellow, d.vehicleMaintenanceBasic,    cfg.basicVehicleMaintenanceThreshold,    cfg.basicVehicleMaintenanceAction,    'Vehicle Maintenance');
+    checkBasic(red, yellow, d.hosBasic,                   cfg.basicHosThreshold,                   capAction(cfg.basicHosAction, 'hos'),                   'Hours of Service');
+    checkBasic(red, yellow, d.vehicleMaintenanceBasic,    cfg.basicVehicleMaintenanceThreshold,    capAction(cfg.basicVehicleMaintenanceAction, 'vehicleMaintenance'),    'Vehicle Maintenance');
     checkBasic(red, yellow, d.vehicleDriverObservedBasic, cfg.basicVehicleDriverObservedThreshold, cfg.basicVehicleDriverObservedAction, 'Vehicle Driver-Observed');
-    checkBasic(red, yellow, d.driverFitnessBasic,         cfg.basicDriverFitnessThreshold,         cfg.basicDriverFitnessAction,         'Driver Fitness');
+    checkBasic(red, yellow, d.driverFitnessBasic,         cfg.basicDriverFitnessThreshold,         capAction(cfg.basicDriverFitnessAction, 'driverFitness'),         'Driver Fitness');
     checkBasic(red, yellow, d.hazmatBasic,                cfg.basicHazmatThreshold,                cfg.basicHazmatAction,                'Hazardous Materials');
+  }
+
+  if (smsEstimated) {
+    notes.push('BASIC percentiles are estimated from FMCSA SMS public data — maximum action is HOLD (Crash Indicator and HM Compliance not available)');
   }
 
   // Authority age — 'block' action goes into RED
@@ -766,6 +780,7 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
 }
 
 function checkBasic(red, yellow, rawVal, threshold, action, label) {
+  if (action === 'skip') return;
   const val = parseFloat(rawVal);
   if (isNaN(val) || val < threshold) return;
   const msg = `${label} BASIC ${val}% at or above this broker's ${threshold}% threshold`;

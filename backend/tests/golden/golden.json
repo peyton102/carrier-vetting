@@ -2,7 +2,7 @@
   "_comment": "Golden expected verdicts for carrier-vetting pipeline. keyReasons are substring-matched against reasons+warnings+notes.",
   "288155": {
     "name": "DAYBREAK EXPRESS INC",
-    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "338323": {
@@ -12,7 +12,7 @@
   },
   "461082": {
     "name": "FREERKSEN TRUCKING INC",
-    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "1204353": {
@@ -22,12 +22,12 @@
   },
   "1835635": {
     "name": "GLOBE LOGISTICS INC",
-    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "1887601": {
     "name": "BLUE PARROT TRANSPORT INC",
-    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "1967437": {
@@ -37,17 +37,17 @@
   },
   "2123265": {
     "name": "BROTHERS TRANSPORT LLC",
-    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "2405573": {
     "name": "AFC TRANSPORT INC",
-    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "2640993": {
     "name": "GULLY TRANSPORT LLC",
-    "no-sw": { "verdict": "REJECT", "keyReasons": ["Liability insurance cancelled", "Driver OOS rate 7.1% exceeds the 7% hard limit"] },
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["Liability insurance cancelled", "Driver OOS rate 7.1% exceeds the 7% hard limit", "Hours of Service BASIC 72%"] },
     "sw":    { "verdict": "REJECT", "keyReasons": ["Auto liability $0 is below the federal minimum", "Driver OOS rate 7.1% exceeds the 7% hard limit", "Hours of Service BASIC 72%"] }
   },
   "2872911": {
@@ -57,12 +57,12 @@
   },
   "2939905": {
     "name": "UGN LOGISTICS INC",
-    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "3050833": {
     "name": "HMD LLC",
-    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["Drug/alcohol violation"] },
     "sw":    { "verdict": "REJECT", "keyReasons": ["Drug/alcohol violation"] }
   },
   "3139785": {
@@ -77,17 +77,17 @@
   },
   "3191457": {
     "name": "ABS TRANSPORTATION INC",
-    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "3447652": {
     "name": "W A BRAXTON & SONS TRANSPORT LLC",
-    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "4023986": {
     "name": "VICTOR TUI",
-    "no-sw": { "verdict": "HOLD", "keyReasons": ["no BASIC percentile scores entered"] },
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "4409898": {
