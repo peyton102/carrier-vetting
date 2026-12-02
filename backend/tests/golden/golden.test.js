@@ -432,12 +432,39 @@ function createFetchMock(dot, fixtureDir) {
   };
 }
 
+// ── Date freeze — golden tests must not depend on today's date ───────────────
+
+const OriginalDate = globalThis.Date;
+
+function freezeDate(isoString) {
+  const frozenMs = OriginalDate.parse(isoString);
+
+  function FrozenDate(...args) {
+    if (args.length === 0) return new OriginalDate(frozenMs);
+    return new OriginalDate(...args);
+  }
+  FrozenDate.prototype = OriginalDate.prototype;
+  FrozenDate.now   = () => frozenMs;
+  FrozenDate.parse  = OriginalDate.parse;
+  FrozenDate.UTC    = OriginalDate.UTC;
+  globalThis.Date = FrozenDate;
+}
+
+function unfreezeDate() {
+  globalThis.Date = OriginalDate;
+}
+
 // ── Run one carrier through the full pipeline ───────────────────────────────
 
 async function runPipeline(dot, mode, fixtureDir) {
   const origFetch = globalThis.fetch;
   const mockFetch = createFetchMock(dot, fixtureDir);
   globalThis.fetch = mockFetch;
+
+  // Freeze time to fixture capture date
+  const meta = loadFixture(fixtureDir || dot, 'capture_meta.json');
+  const capturedAt = meta?.capturedAt || '2026-11-24T12:00:00Z';
+  freezeDate(capturedAt);
 
   const origKey = process.env.FMCSA_WEBKEY;
   process.env.FMCSA_WEBKEY = 'golden-test-stub';
@@ -596,6 +623,7 @@ async function runPipeline(dot, mode, fixtureDir) {
       carrierName: carrierData.carrierName || fmcsa?.carrierName || '',
     };
   } finally {
+    unfreezeDate();
     globalThis.fetch = origFetch;
     if (origKey === undefined) delete process.env.FMCSA_WEBKEY;
     else process.env.FMCSA_WEBKEY = origKey;

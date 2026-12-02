@@ -105,6 +105,11 @@
     "no-sw": { "verdict": "REJECT", "keyReasons": ["FMCSA safety rating is Conditional"], "fieldSources": { "safetyRating": "fmcsa" } },
     "sw":    { "verdict": "REJECT", "keyReasons": ["FMCSA safety rating is Conditional"], "fieldSources": { "safetyRating": "fmcsa" } }
   },
+  "2405573_conditional_swblank": {
+    "name": "AFC TRANSPORT INC (synthetic: FMCSA Conditional, SW blank — the actual bug)",
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["FMCSA safety rating is Conditional"], "fieldSources": { "safetyRating": "fmcsa" } },
+    "sw":    { "verdict": "REJECT", "keyReasons": ["FMCSA safety rating is Conditional"], "fieldSources": { "safetyRating": "fmcsa" } }
+  },
   "2405573_unsatisfactory": {
     "name": "AFC TRANSPORT INC (synthetic: Unsatisfactory rating)",
     "no-sw": { "verdict": "REJECT", "keyReasons": ["FMCSA safety rating is Unsatisfactory"], "fieldSources": { "safetyRating": "fmcsa" } },
