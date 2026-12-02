@@ -375,14 +375,15 @@ function buildChameleonResponse(dot) {
 
 // ── Fetch mock — serves fixture files based on URL patterns ─────────────────
 
-function createFetchMock(dot) {
-  const carrier        = loadFixture(dot, 'carrier.json');
-  const authority      = loadFixture(dot, 'authority.json');
-  const dockets        = loadFixture(dot, 'dockets.json');
-  const saferHtml      = loadFixture(dot, 'safer.html');
-  const insurActive    = loadFixture(dot, 'insurance_active.json');
-  const insurHistory   = loadFixture(dot, 'insurance_history.json');
-  const authHist       = loadFixture(dot, 'auth_history.json');
+function createFetchMock(dot, fixtureDir) {
+  const fDir = fixtureDir || dot;
+  const carrier        = loadFixture(fDir, 'carrier.json');
+  const authority      = loadFixture(fDir, 'authority.json');
+  const dockets        = loadFixture(fDir, 'dockets.json');
+  const saferHtml      = loadFixture(fDir, 'safer.html');
+  const insurActive    = loadFixture(fDir, 'insurance_active.json');
+  const insurHistory   = loadFixture(fDir, 'insurance_history.json');
+  const authHist       = loadFixture(fDir, 'auth_history.json');
 
   return async function mockFetch(url) {
     const u = typeof url === 'string' ? url : url.toString();
@@ -433,9 +434,9 @@ function createFetchMock(dot) {
 
 // ── Run one carrier through the full pipeline ───────────────────────────────
 
-async function runPipeline(dot, mode) {
+async function runPipeline(dot, mode, fixtureDir) {
   const origFetch = globalThis.fetch;
-  const mockFetch = createFetchMock(dot);
+  const mockFetch = createFetchMock(dot, fixtureDir);
   globalThis.fetch = mockFetch;
 
   const origKey = process.env.FMCSA_WEBKEY;
@@ -482,7 +483,7 @@ async function runPipeline(dot, mode) {
     // 5. SaferWatch response (SW mode only — parse saved XML)
     let sw = null;
     if (mode === 'sw') {
-      const swXml = loadFixture(dot, 'saferwatch.xml');
+      const swXml = loadFixture(fixtureDir || dot, 'saferwatch.xml');
       sw = parseSaferWatchXml(swXml);
     }
 
@@ -607,7 +608,10 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
 
 export default async function goldenTests() {
   const results = [];
-  const dots = readdirSync(FIXTURES).filter(d => /^\d+$/.test(d));
+  // Discover real DOTs (pure numeric dirs) and synthetic variants (e.g. 2405573_conditional)
+  const allDirs = readdirSync(FIXTURES).filter(d => /^\d+(_\w+)?$/.test(d));
+  const dots = allDirs.filter(d => /^\d+$/.test(d));
+  const variants = allDirs.filter(d => /_\w+$/.test(d));
 
   // Load golden.json if it exists
   const goldenPath = join(__dirname, 'golden.json');
@@ -685,6 +689,71 @@ export default async function goldenTests() {
           results.push({ name: fullName, pass: true });
         } else {
           // No golden.json — just run and report (discovery mode)
+          results.push({ name, pass: true, verdict: actual.verdict, reasons: actual.reasons, warnings: actual.warnings, notes: actual.notes, pdfOk: actual.pdfOk });
+        }
+      } catch (e) {
+        results.push({ name, pass: false, error: e.message });
+      }
+    }
+  }
+
+  // ── Synthetic variants (e.g. 2405573_conditional) ──────────────────────────
+  for (const variantDir of variants) {
+    const baseDot = variantDir.split('_')[0];
+    for (const mode of ['no-sw', 'sw']) {
+      const name = `DOT ${variantDir} [${mode}]`;
+      try {
+        const actual = await runPipeline(baseDot, mode, variantDir);
+
+        if (actual.error) {
+          results.push({ name, pass: false, error: actual.error });
+          continue;
+        }
+
+        if (GOLDEN) {
+          const spec = GOLDEN[variantDir];
+          if (!spec) {
+            results.push({ name: `DOT ${variantDir}: no golden spec`, pass: false, error: 'Missing from golden.json' });
+            continue;
+          }
+          const expected = spec[mode];
+          if (!expected) { results.push({ name, pass: true, skipped: true }); continue; }
+
+          const fullName = `DOT ${variantDir} (${spec.name || variantDir}) [${mode}]`;
+
+          assert(actual.verdict === expected.verdict,
+            `verdict: expected ${expected.verdict}, got ${actual.verdict}\n  reasons: ${JSON.stringify(actual.reasons)}\n  warnings: ${JSON.stringify(actual.warnings)}`);
+
+          if (expected.keyReasons) {
+            for (const kr of expected.keyReasons) {
+              const allText = [...actual.reasons, ...(actual.warnings || []), ...(actual.notes || [])].join(' | ');
+              assert(allText.toLowerCase().includes(kr.toLowerCase()),
+                `missing key reason "${kr}" in:\n  reasons: ${JSON.stringify(actual.reasons)}\n  warnings: ${JSON.stringify(actual.warnings)}\n  notes: ${JSON.stringify(actual.notes)}`);
+            }
+          }
+
+          assert(actual.pdfOk, 'PDF generation failed');
+
+          if (expected.fieldSources) {
+            for (const [field, expectedSrc] of Object.entries(expected.fieldSources)) {
+              assert(actual.fieldSources[field] === expectedSrc,
+                `fieldSources.${field}: expected '${expectedSrc}', got '${actual.fieldSources[field]}'`);
+            }
+          }
+
+          if (expected.pdfContains && actual.pdfText) {
+            for (const needle of expected.pdfContains) {
+              assert(actual.pdfText.includes(needle), `PDF text missing "${needle}"`);
+            }
+          }
+          if (expected.pdfNotContains && actual.pdfText) {
+            for (const needle of expected.pdfNotContains) {
+              assert(!actual.pdfText.includes(needle), `PDF text must NOT contain "${needle}" but it does`);
+            }
+          }
+
+          results.push({ name: fullName, pass: true });
+        } else {
           results.push({ name, pass: true, verdict: actual.verdict, reasons: actual.reasons, warnings: actual.warnings, notes: actual.notes, pdfOk: actual.pdfOk });
         }
       } catch (e) {

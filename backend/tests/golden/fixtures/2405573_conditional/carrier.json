@@ -1,0 +1,87 @@
+{
+  "content": {
+    "_links": {
+      "basics": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/2405573/basics"
+      },
+      "cargo carried": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/2405573/cargo-carried"
+      },
+      "operation classification": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/2405573/operation-classification"
+      },
+      "docket numbers": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/2405573/docket-numbers"
+      },
+      "carrier active-For-hire authority": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/2405573/authority"
+      },
+      "self": {
+        "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/2405573"
+      }
+    },
+    "carrier": {
+      "allowedToOperate": "Y",
+      "bipdInsuranceOnFile": "1000",
+      "bipdInsuranceRequired": "Y",
+      "bipdRequiredAmount": "750",
+      "bondInsuranceOnFile": "0",
+      "bondInsuranceRequired": "u",
+      "brokerAuthorityStatus": "N",
+      "cargoInsuranceOnFile": "0",
+      "cargoInsuranceRequired": "u",
+      "carrierOperation": {
+        "carrierOperationCode": "A",
+        "carrierOperationDesc": "Interstate"
+      },
+      "censusTypeId": {
+        "censusType": "C",
+        "censusTypeDesc": "CARRIER",
+        "censusTypeId": 1
+      },
+      "commonAuthorityStatus": "A",
+      "contractAuthorityStatus": "N",
+      "crashTotal": 11,
+      "dbaName": null,
+      "dotNumber": 2405573,
+      "driverInsp": 345,
+      "driverOosInsp": 4,
+      "driverOosRate": 1.1594202898550725,
+      "driverOosRateNationalAverage": "5.51",
+      "ein": 462762456,
+      "fatalCrash": 1,
+      "hazmatInsp": 0,
+      "hazmatOosInsp": 0,
+      "hazmatOosRate": 0,
+      "hazmatOosRateNationalAverage": "4.5",
+      "injCrash": 4,
+      "isPassengerCarrier": "N",
+      "issScore": null,
+      "legalName": "AFC TRANSPORT INC",
+      "mcs150Outdated": "N",
+      "oosDate": null,
+      "oosRateNationalAverageYear": "2009-2010",
+      "phyCity": "GARY",
+      "phyCountry": "US",
+      "phyState": "IN",
+      "phyStreet": "6801 MELTON RD STE B",
+      "phyZipcode": "46403-3006",
+      "reviewDate": "2023-09-25",
+      "reviewType": "N",
+      "safetyRating": "C",
+      "safetyRatingDate": "2024-06-15",
+      "safetyReviewDate": "2023-09-25",
+      "safetyReviewType": "N",
+      "snapshotDate": null,
+      "statusCode": "A",
+      "totalDrivers": 203,
+      "totalPowerUnits": 239,
+      "towawayCrash": 6,
+      "vehicleInsp": 167,
+      "vehicleOosInsp": 40,
+      "vehicleOosRate": 23.952095808383234,
+      "vehicleOosRateNationalAverage": "20.72"
+    }
+  },
+  "retrievalDate": "2026-11-27T02:21:15.793+0000"
+}

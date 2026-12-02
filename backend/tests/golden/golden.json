@@ -100,6 +100,16 @@
     "no-sw": { "verdict": "HOLD", "keyReasons": ["suspension notice served", "Authority age"] },
     "sw":    { "verdict": "HOLD", "keyReasons": ["suspension notice served", "Authority age", "mileage"] }
   },
+  "2405573_conditional": {
+    "name": "AFC TRANSPORT INC (synthetic: Conditional rating)",
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["FMCSA safety rating is Conditional"], "fieldSources": { "safetyRating": "fmcsa" } },
+    "sw":    { "verdict": "REJECT", "keyReasons": ["FMCSA safety rating is Conditional"], "fieldSources": { "safetyRating": "fmcsa" } }
+  },
+  "2405573_unsatisfactory": {
+    "name": "AFC TRANSPORT INC (synthetic: Unsatisfactory rating)",
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["FMCSA safety rating is Unsatisfactory"], "fieldSources": { "safetyRating": "fmcsa" } },
+    "sw":    { "verdict": "REJECT", "keyReasons": ["FMCSA safety rating is Unsatisfactory"], "fieldSources": { "safetyRating": "fmcsa" } }
+  },
   "4573287": {
     "name": "NACE TOWING LLC",
     "no-sw": { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections", "Authority age"] },
