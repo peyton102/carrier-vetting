@@ -19,6 +19,16 @@ const SW_BASE    = 'https://www.saferwatch.com/webservices/CarrierService32.php'
 
 // ── Shared helpers (mirrors saferwatch.js) ────────────────────────────────────
 
+/** Returns true if `deliveryDate` is a valid date within the next 8 hours. */
+export function isDeliveryWithin8Hours(deliveryDate) {
+  if (!deliveryDate) return false;
+  const d = new Date(deliveryDate);
+  if (isNaN(d.getTime())) return false;
+  const now = Date.now();
+  const diff = d.getTime() - now;
+  return diff >= 0 && diff <= 8 * 60 * 60 * 1000;
+}
+
 function str(v) { return v != null ? String(v) : ''; }
 
 function parseMoney(raw) {
@@ -539,11 +549,14 @@ async function checkSingleLoad(load, settings, tenantEmail, supabase, webKey, sw
     issues = [
       `FMCSA is currently unreachable — carrier status cannot be confirmed. Last successful check: ${lastOk}. Do not assume the carrier is still in good standing.`,
     ];
-    // Only alert after 3 consecutive failures — transient blips don't wake anyone up
-    if (fmcsaFailCount >= 3) {
+    // Alert after 2 consecutive failures (8 hours).
+    // Exception: if delivery is within 8 hours, alert on the FIRST failure — no time to wait.
+    const deliveryUrgent = isDeliveryWithin8Hours(load.delivery_date);
+    const threshold = deliveryUrgent ? 1 : 2;
+    if (fmcsaFailCount >= threshold) {
       alertType = 'cannot_verify';
     } else {
-      console.log(`[MONITOR] FMCSA failed for load ${load.load_ref} (attempt ${fmcsaFailCount}/3) — no alert yet`);
+      console.log(`[MONITOR] FMCSA failed for load ${load.load_ref} (attempt ${fmcsaFailCount}/${threshold}) — no alert yet`);
     }
   }
 

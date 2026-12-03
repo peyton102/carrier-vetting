@@ -39,7 +39,7 @@ router.post('/start', async (req, res, next) => {
   try {
     const {
       vetting_log_id, load_ref, dot_number,
-      carrier_name, mc_number, started_by,
+      carrier_name, mc_number, started_by, delivery_date,
     } = req.body;
 
     if (!dot_number || !load_ref) {
@@ -88,6 +88,7 @@ router.post('/start', async (req, res, next) => {
         carrier_name:   carrier_name || null,
         mc_number:      mc_number    || null,
         started_by:     started_by   || null,
+        delivery_date:  delivery_date || null,
       })
       .select()
       .single();

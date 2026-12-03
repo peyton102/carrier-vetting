@@ -4,7 +4,7 @@
 import { runVettingRules, DEFAULT_SETTINGS, classifyEmailMatch } from '../lib/rules_engine.js';
 import { generateVettingPDF } from '../lib/pdf_generator.js';
 import { mergeResults, applyToSubmission, detectEdits, validateLookupRow, applyStricterEdits } from '../lib/lookup_merge.js';
-import { refreshInsuranceCancellations, refreshOosOrders, refreshSaferRevocations, refreshMotusSuspensions, runPostRefreshChecks, withLoadTimeout } from '../lib/monitor.js';
+import { refreshInsuranceCancellations, refreshOosOrders, refreshSaferRevocations, refreshMotusSuspensions, runPostRefreshChecks, withLoadTimeout, isDeliveryWithin8Hours } from '../lib/monitor.js';
 import { fmcsaMcLookup, parseSaferInspections, extractGrantDate, fetchSocrataGrantDate } from '../routes/fmcsa.js';
 import { fetchInsuranceHistory } from '../routes/insurance.js';
 import { createHash } from 'crypto';
@@ -3297,6 +3297,38 @@ export async function runAll() {
     const r = runVettingRules(data, CFG);
     assert(r.reasons.some(s => /pending.*cancel|cancellation/i.test(s)) || r.warnings?.some(s => /pending.*cancel|cancellation/i.test(s)),
       `pending cancellation should trigger a reason/warning, got: ${JSON.stringify([...r.reasons, ...(r.warnings || [])])}`);
+  }));
+
+  // ── #6 revised: FMCSA unreachable — 2 consecutive failures + delivery urgency ──
+
+  results.push(await t('isDeliveryWithin8Hours: null/undefined → false', async () => {
+    assert(isDeliveryWithin8Hours(null) === false, 'null should be false');
+    assert(isDeliveryWithin8Hours(undefined) === false, 'undefined should be false');
+    assert(isDeliveryWithin8Hours('') === false, 'empty string should be false');
+  }));
+
+  results.push(await t('isDeliveryWithin8Hours: past date → false', async () => {
+    const past = new Date(Date.now() - 60_000).toISOString();
+    assert(isDeliveryWithin8Hours(past) === false, 'past date should be false');
+  }));
+
+  results.push(await t('isDeliveryWithin8Hours: 3 hours from now → true', async () => {
+    const soon = new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString();
+    assert(isDeliveryWithin8Hours(soon) === true, '3h from now should be true');
+  }));
+
+  results.push(await t('isDeliveryWithin8Hours: 10 hours from now → false', async () => {
+    const later = new Date(Date.now() + 10 * 60 * 60 * 1000).toISOString();
+    assert(isDeliveryWithin8Hours(later) === false, '10h from now should be false');
+  }));
+
+  results.push(await t('isDeliveryWithin8Hours: exactly 8h → true (boundary)', async () => {
+    const exactly8 = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString();
+    assert(isDeliveryWithin8Hours(exactly8) === true, 'exactly 8h should be true');
+  }));
+
+  results.push(await t('isDeliveryWithin8Hours: invalid date string → false', async () => {
+    assert(isDeliveryWithin8Hours('not-a-date') === false, 'invalid string should be false');
   }));
 
   return results;
