@@ -24,12 +24,12 @@ const supabase = createClient(
 
 console.log(`[DAILY-SMS] Starting SMS basic estimates refresh${dryRun ? ' (DRY RUN)' : ''}…`);
 
-try {
-  // 30-minute timeout — dataset is large (~674K rows + census lookups)
-  await withLoadTimeout('SMS', () => refreshSmsBasicEstimates(supabase, { dryRun }), 30 * 60 * 1000);
+// 30-minute timeout — dataset is large (~674K rows + census lookups)
+const result = await withLoadTimeout('SMS', () => refreshSmsBasicEstimates(supabase, { dryRun }), 30 * 60 * 1000);
+if (!result.ok) {
+  console.error(`[DAILY-SMS] COMPLETED WITH ERRORS: ${result.error}`);
+  process.exit(1);
+} else {
   console.log('[DAILY-SMS] SMS refresh complete.');
   process.exit(0);
-} catch (err) {
-  console.error(`[DAILY-SMS] FATAL: ${err.message}`);
-  process.exit(1);
 }

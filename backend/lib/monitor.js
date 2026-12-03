@@ -247,11 +247,29 @@ async function fetchSaferWatchSnapshot(dot, swKeys) {
   };
 }
 
+async function fetchPendingCancellation(dot, supabase) {
+  try {
+    const { data: row } = await supabase
+      .from('insurance_cancellations')
+      .select('effective_date, status')
+      .eq('dot_number', dot)
+      .maybeSingle();
+    if (!row) return { pending: false, cancellationDate: '' };
+    return {
+      pending: true,
+      cancellationDate: row.effective_date || '',
+    };
+  } catch (e) {
+    console.warn(`[MONITOR] insurance_cancellations lookup failed for DOT ${dot}: ${e.message}`);
+    return { pending: false, cancellationDate: '' };
+  }
+}
+
 // ── Merge FMCSA + SW snapshots into a runVettingRules-compatible object ────────
 // authorityGrantDate is intentionally left blank — authority age is not re-checked
 // during monitoring. Monitoring only detects degradation from an already-approved state.
 
-function buildCarrierSnapshot(fmcsa, sw) {
+function buildCarrierSnapshot(fmcsa, sw, pending = {}) {
   const snap = {
     // From FMCSA (authoritative for authority/rating/OOS/inspections)
     carrierName:               fmcsa.carrierName,
@@ -265,7 +283,7 @@ function buildCarrierSnapshot(fmcsa, sw) {
     nationalAvgTruckOos:       fmcsa.nationalAvgTruckOos,
     nationalAvgDriverOos:      fmcsa.nationalAvgDriverOos,
     activeFederalOOS:          fmcsa.activeFederalOOS,
-    hasBrokerAuthority:        fmcsa.hasBrokerAuthority ?? false,
+    hasBrokerAuthority:        fmcsa.hasBrokerAuthority ?? null,
     fmcsaPhone:                fmcsa.fmcsaPhone ?? '',
     // Drug/alcohol is checked at booking only — never set to false in monitoring
     drugAlcoholViolation:      null,
@@ -290,7 +308,8 @@ function buildCarrierSnapshot(fmcsa, sw) {
     fmcsaLiabilityIsRequired:  fmcsa.fmcsaLiabilityIsRequired ?? 'U',
     // Not relevant during monitoring
     carrierAssureGrade:        '',
-    pendingInsuranceCancellation: false,
+    pendingInsuranceCancellation: pending.pending ?? false,
+    insuranceCancellationDate:   pending.cancellationDate ?? '',
     fmcsaCannotVerify:         false,
     // Flag so rules engine skips null drugAlcoholViolation HOLD
     _monitoringContext:        true,
@@ -466,6 +485,7 @@ async function checkSingleLoad(load, settings, tenantEmail, supabase, webKey, sw
   let issues    = [];
   let alertType = null;
   let newStatus = 'ok';
+  let fmcsaFailCount = load.fmcsa_fail_count ?? 0;
 
   // Fetch original vetting reasons if the load was booked with an override.
   // We suppress re-alerting on the same issues the manager already approved.
@@ -495,7 +515,8 @@ async function checkSingleLoad(load, settings, tenantEmail, supabase, webKey, sw
       console.warn(`[MONITOR] SaferWatch unavailable for DOT ${load.dot_number}: ${swErr.message}`);
     }
 
-    const carrierData = buildCarrierSnapshot(fmcsaSnap, swSnap);
+    const pending     = await fetchPendingCancellation(load.dot_number, supabase);
+    const carrierData = buildCarrierSnapshot(fmcsaSnap, swSnap, pending);
     const result      = runVettingRules(carrierData, settings);
 
     if (result.tier !== 'GREEN') {
@@ -507,21 +528,30 @@ async function checkSingleLoad(load, settings, tenantEmail, supabase, webKey, sw
         issues    = alertable;
       }
     }
+    // FMCSA succeeded — reset consecutive failure counter
+    fmcsaFailCount = 0;
   } catch (fmcsaErr) {
-    alertType = 'cannot_verify';
-    newStatus  = 'cannot_verify';
+    fmcsaFailCount++;
+    newStatus = 'cannot_verify';
     const lastOk = load.last_checked_at
       ? new Date(load.last_checked_at).toLocaleString('en-US', { timeZone: 'America/New_York' }) + ' ET'
       : 'never verified';
     issues = [
       `FMCSA is currently unreachable — carrier status cannot be confirmed. Last successful check: ${lastOk}. Do not assume the carrier is still in good standing.`,
     ];
+    // Only alert after 3 consecutive failures — transient blips don't wake anyone up
+    if (fmcsaFailCount >= 3) {
+      alertType = 'cannot_verify';
+    } else {
+      console.log(`[MONITOR] FMCSA failed for load ${load.load_ref} (attempt ${fmcsaFailCount}/3) — no alert yet`);
+    }
   }
 
   const update = {
-    last_checked_at: new Date().toISOString(),
-    last_status:     newStatus,
-    last_issues:     issues.length ? issues : null,
+    last_checked_at:   new Date().toISOString(),
+    last_status:       newStatus,
+    last_issues:       issues.length ? issues : null,
+    fmcsa_fail_count:  fmcsaFailCount,
   };
   if (alertType) update.last_alert_at = new Date().toISOString();
 
@@ -648,8 +678,16 @@ async function sendBlockAlertEmail(carrier, newOosInspections, issues, settings,
   const carrierLabel = `${carrier.carrier_name || 'Unknown'} — DOT ${carrier.dot_number}`;
   const subject      = `CARRIER AUTO-BLOCKED — ${carrierLabel} — New OOS Inspection`;
 
-  const vOos = i => i.vehicleOosViolations ?? i.oosVehicle ?? i.vehicleOos ?? 0;
-  const dOos = i => i.driverOosViolations  ?? i.oosDrives  ?? i.driverOos  ?? 0;
+  const vOos = i => {
+    const v = i.vehicleOosViolations ?? i.oosVehicle ?? i.vehicleOos;
+    if (v == null) console.warn(`[MONITOR:WATCH] unknown OOS field shape (vehicle): ${JSON.stringify(Object.keys(i))}`);
+    return v;
+  };
+  const dOos = i => {
+    const v = i.driverOosViolations ?? i.oosDrives ?? i.driverOos;
+    if (v == null) console.warn(`[MONITOR:WATCH] unknown OOS field shape (driver): ${JSON.stringify(Object.keys(i))}`);
+    return v;
+  };
 
   const inspRows = newOosInspections.map(i => `
     <tr>
@@ -711,10 +749,8 @@ async function checkWatchedCarrier(carrier, settings, tenantEmail, supabase, web
   try {
     inspections = await fetchFMCSAInspections(carrier.dot_number, webKey);
   } catch (err) {
-    console.warn(`[MONITOR:WATCH] DOT ${carrier.dot_number} inspections fetch failed: ${err.message}`);
-    await supabase.from('watched_carriers')
-      .update({ last_checked_at: new Date().toISOString() })
-      .eq('id', carrier.id);
+    // Do NOT update last_checked_at — carrier stays due for re-check next run
+    console.warn(`[MONITOR:WATCH] DOT ${carrier.dot_number} inspections fetch failed: ${err.message} — skipping, will retry next run`);
     return;
   }
 
@@ -737,9 +773,21 @@ async function checkWatchedCarrier(carrier, settings, tenantEmail, supabase, web
 
   console.log(`[MONITOR:WATCH] DOT ${carrier.dot_number} — ${newInspections.length} new inspection(s)`);
 
-  const vOos = i => i.vehicleOosViolations ?? i.oosVehicle ?? i.vehicleOos ?? 0;
-  const dOos = i => i.driverOosViolations  ?? i.oosDrives  ?? i.driverOos  ?? 0;
-  const newOosInspections = newInspections.filter(i => vOos(i) > 0 || dOos(i) > 0);
+  const vOos = i => {
+    const v = i.vehicleOosViolations ?? i.oosVehicle ?? i.vehicleOos;
+    if (v == null) console.warn(`[MONITOR:WATCH] unknown OOS field shape (vehicle) for DOT ${carrier.dot_number}: ${JSON.stringify(Object.keys(i))}`);
+    return v;
+  };
+  const dOos = i => {
+    const v = i.driverOosViolations ?? i.oosDrives ?? i.driverOos;
+    if (v == null) console.warn(`[MONITOR:WATCH] unknown OOS field shape (driver) for DOT ${carrier.dot_number}: ${JSON.stringify(Object.keys(i))}`);
+    return v;
+  };
+  // null OOS = unknown field shape → treat as not reviewed (not clean) → include in OOS list
+  const newOosInspections = newInspections.filter(i => {
+    const v = vOos(i), d = dOos(i);
+    return v == null || d == null || v > 0 || d > 0;
+  });
 
   if (newOosInspections.length === 0) {
     await supabase.from('watched_carriers').update(baseUpdate).eq('id', carrier.id);
@@ -752,8 +800,9 @@ async function checkWatchedCarrier(carrier, settings, tenantEmail, supabase, web
   try {
     fmcsaSnap = await fetchFMCSASnapshot(carrier.dot_number, webKey);
   } catch (err) {
-    console.warn(`[MONITOR:WATCH] DOT ${carrier.dot_number} snapshot fetch failed: ${err.message}`);
-    await supabase.from('watched_carriers').update(baseUpdate).eq('id', carrier.id);
+    // CRITICAL: do NOT update report numbers or last_checked_at.
+    // These OOS inspections must be re-evaluated next run, never "consumed".
+    console.warn(`[MONITOR:WATCH] DOT ${carrier.dot_number} snapshot fetch failed AFTER ${newOosInspections.length} OOS inspection(s) detected: ${err.message} — will retry next run`);
     return;
   }
 
@@ -764,7 +813,8 @@ async function checkWatchedCarrier(carrier, settings, tenantEmail, supabase, web
     console.warn(`[MONITOR:WATCH] SaferWatch unavailable for DOT ${carrier.dot_number}: ${swErr.message}`);
   }
 
-  const carrierData = buildCarrierSnapshot(fmcsaSnap, swSnap);
+  const pending     = await fetchPendingCancellation(carrier.dot_number, supabase);
+  const carrierData = buildCarrierSnapshot(fmcsaSnap, swSnap, pending);
   const result      = runVettingRules(carrierData, settings);
 
   baseUpdate.last_truck_oos_pct    = carrierData.truckOosPct  ? parseFloat(carrierData.truckOosPct)  : null;
@@ -1164,14 +1214,17 @@ async function fetchAllSocrata(dataset, whereClause, tag) {
 
 // Races a load function against a hard time limit.  On timeout, logs "Load failed"
 // so the load never goes silent even if a Supabase call hangs indefinitely.
+// Returns { ok: true } on success, { ok: false, error } on failure.
 export async function withLoadTimeout(tag, fn, timeoutMs = 10 * 60 * 1000) {
   const timer = new Promise((_, reject) =>
     setTimeout(() => reject(new Error(`timed out after ${timeoutMs / 60000}min`)), timeoutMs)
   );
   try {
     await Promise.race([fn(), timer]);
+    return { ok: true };
   } catch (e) {
     console.error(`[${tag}] Load failed: ${e.message}`);
+    return { ok: false, error: e.message };
   }
 }
 

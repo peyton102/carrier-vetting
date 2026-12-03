@@ -20,13 +20,24 @@ const supabase = createClient(
 
 console.log('[DAILY] Starting enforcement table refresh…');
 
-await withLoadTimeout('INSUR',  () => refreshInsuranceCancellations(supabase));
-await withLoadTimeout('OOS',    () => refreshOosOrders(supabase));
-await withLoadTimeout('REVOKE', () => refreshSaferRevocations(supabase));
-await withLoadTimeout('MOTUS',  () => refreshMotusSuspensions(supabase));
+const steps = [
+  ['INSUR',        () => refreshInsuranceCancellations(supabase)],
+  ['OOS',          () => refreshOosOrders(supabase)],
+  ['REVOKE',       () => refreshSaferRevocations(supabase)],
+  ['MOTUS',        () => refreshMotusSuspensions(supabase)],
+  ['POST-REFRESH', () => runPostRefreshChecks(supabase)],
+];
 
-// Post-refresh: check monitored carriers for insurance & authority changes
-await withLoadTimeout('POST-REFRESH', () => runPostRefreshChecks(supabase));
+const failures = [];
+for (const [tag, fn] of steps) {
+  const result = await withLoadTimeout(tag, fn);
+  if (!result.ok) failures.push(`${tag}: ${result.error}`);
+}
 
-console.log('[DAILY] All loads complete.');
-process.exit(0);
+if (failures.length > 0) {
+  console.error(`[DAILY] COMPLETED WITH ERRORS:\n  ${failures.join('\n  ')}`);
+  process.exit(1);
+} else {
+  console.log('[DAILY] All loads complete.');
+  process.exit(0);
+}

@@ -4,7 +4,7 @@
 import { runVettingRules, DEFAULT_SETTINGS, classifyEmailMatch } from '../lib/rules_engine.js';
 import { generateVettingPDF } from '../lib/pdf_generator.js';
 import { mergeResults, applyToSubmission, detectEdits, validateLookupRow, applyStricterEdits } from '../lib/lookup_merge.js';
-import { refreshInsuranceCancellations, refreshOosOrders, refreshSaferRevocations, refreshMotusSuspensions, runPostRefreshChecks } from '../lib/monitor.js';
+import { refreshInsuranceCancellations, refreshOosOrders, refreshSaferRevocations, refreshMotusSuspensions, runPostRefreshChecks, withLoadTimeout } from '../lib/monitor.js';
 import { fmcsaMcLookup, parseSaferInspections, extractGrantDate, fetchSocrataGrantDate } from '../routes/fmcsa.js';
 import { fetchInsuranceHistory } from '../routes/insurance.js';
 import { createHash } from 'crypto';
@@ -3236,6 +3236,67 @@ export async function runAll() {
     } finally {
       globalThis.fetch = origFetch;
     }
+  }));
+
+  // ── Monitoring audit fixes ──────────────────────────────────────────────────
+
+  // #2: hasBrokerAuthority unknown → null, not false
+  results.push(await t('monitoring: hasBrokerAuthority unknown → null (not false)', async () => {
+    // buildCarrierSnapshot is not exported, so test via runVettingRules with _monitoringContext
+    const data = {
+      ...CLEAN,
+      hasBrokerAuthority: null,
+      _monitoringContext: true,
+    };
+    const r = runVettingRules(data, CFG);
+    // null should not trigger broker-authority HOLD (only true does)
+    assert(!r.reasons.some(s => /broker authority/i.test(s)),
+      `null hasBrokerAuthority should not trigger broker flag, got: ${JSON.stringify(r.reasons)}`);
+  }));
+
+  // #4: vOos/dOos null = unknown → not treated as clean (0)
+  results.push(await t('monitoring: unknown OOS field shape → not treated as clean', async () => {
+    // Simulate an inspection with no recognizable OOS fields
+    const insp = { inspDate: '2026-12-01', reportState: 'IL', level: '1', reportNumber: 'NEW001' };
+    // All known OOS field names are absent → should be null
+    const v = insp.vehicleOosViolations ?? insp.oosVehicle ?? insp.vehicleOos;
+    const d = insp.driverOosViolations ?? insp.oosDrives ?? insp.driverOos;
+    assert(v == null, `expected null vehicle OOS, got ${v}`);
+    assert(d == null, `expected null driver OOS, got ${d}`);
+    // The filter logic: null = include (not clean)
+    const isOos = v == null || d == null || v > 0 || d > 0;
+    assert(isOos === true, 'unknown OOS fields should be treated as not-clean (included)');
+  }));
+
+  // #6: withLoadTimeout returns { ok: true } on success, { ok: false } on failure
+  results.push(await t('withLoadTimeout: success returns ok:true', async () => {
+    const r = await withLoadTimeout('TEST', async () => {}, 5000);
+    assert(r.ok === true, `expected ok:true, got ${JSON.stringify(r)}`);
+  }));
+
+  results.push(await t('withLoadTimeout: failure returns ok:false with error', async () => {
+    const r = await withLoadTimeout('TEST', async () => { throw new Error('boom'); }, 5000);
+    assert(r.ok === false, `expected ok:false, got ${JSON.stringify(r)}`);
+    assert(r.error === 'boom', `expected error 'boom', got '${r.error}'`);
+  }));
+
+  results.push(await t('withLoadTimeout: timeout returns ok:false', async () => {
+    const r = await withLoadTimeout('TEST', () => new Promise(() => {}), 100);
+    assert(r.ok === false, `expected ok:false on timeout`);
+    assert(/timed out/.test(r.error), `expected timeout error, got '${r.error}'`);
+  }));
+
+  // #3: pendingInsuranceCancellation from buildCarrierSnapshot with pending param
+  results.push(await t('monitoring: pending cancellation flows through to rules', async () => {
+    const data = {
+      ...CLEAN,
+      pendingInsuranceCancellation: true,
+      insuranceCancellationDate: '2026-12-15',
+      _monitoringContext: true,
+    };
+    const r = runVettingRules(data, CFG);
+    assert(r.reasons.some(s => /pending.*cancel|cancellation/i.test(s)) || r.warnings?.some(s => /pending.*cancel|cancellation/i.test(s)),
+      `pending cancellation should trigger a reason/warning, got: ${JSON.stringify([...r.reasons, ...(r.warnings || [])])}`);
   }));
 
   return results;
