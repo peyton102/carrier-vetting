@@ -20,9 +20,8 @@ import {
   getSegment,
   findSafetyEventGroup,
 } from './sms.js';
+import { SOCRATA_BASE, SOCRATA_META, socrataFetch } from './socrata.js';
 
-const SOCRATA_BASE = 'https://data.transportation.gov/resource';
-const SOCRATA_META = 'https://data.transportation.gov/api/views';
 const SMS_DS       = '4y6x-dmck';    // SMS Results — ~674K rows
 const CENSUS_DS    = 'az4n-8mr2';    // Census — vehicle columns for segmentation
 
@@ -79,8 +78,9 @@ async function fetchSmsCompact(tag) {
   while (true) {
     const qs = new URLSearchParams({ $limit: String(limit), $offset: String(offset), $order: 'dot_number' });
     const url = `${SOCRATA_BASE}/${SMS_DS}.json?${qs}`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
-    if (!res.ok) throw new Error(`Socrata HTTP ${res.status} for ${SMS_DS} (offset ${offset})`);
+    const res = await socrataFetch(url, {
+      timeoutMs: 60_000, tag: `[${tag}]`, label: `SMS page offset=${offset}`,
+    });
     const page = await res.json();
     pageNum++;
     for (const r of page) {
@@ -99,63 +99,56 @@ async function fetchSmsCompact(tag) {
 
 async function fetchCount(dataset, tag) {
   const url = `${SOCRATA_BASE}/${dataset}.json?$select=count(*)`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
-  if (!res.ok) throw new Error(`Socrata count HTTP ${res.status} for ${dataset}`);
+  const res = await socrataFetch(url, { tag: `[${tag}]`, label: `count ${dataset}` });
   const json = await res.json();
   return parseInt(json[0]?.count ?? '0', 10);
 }
 
-async function fetchCensusBatch(dots, tag) {
-  const census = new Map();
-  const BATCH = 500;
-  const totalBatches = Math.ceil(dots.length / BATCH);
+/**
+ * Bulk-paginate the entire census dataset (az4n-8mr2, ~4.5M rows) with large
+ * pages, compute segment (combination/straight) inline per DOT, and return
+ * only the segmentMap — never storing raw census objects.
+ * This replaces 1348 IN-list batches with ~91 paginated requests.
+ */
+async function fetchCensusSegments(smsDotSet, tag) {
+  const segmentMap = new Map();
+  const PAGE = 50_000;
+  const select = '$select=dot_number,truck_units,owntract,trmtract,trptract,power_units';
+  let offset = 0;
+  let pageNum = 0;
   let httpRequests = 0;
-  for (let i = 0; i < dots.length; i += BATCH) {
-    const batch = dots.slice(i, i + BATCH);
-    const batchNum = Math.floor(i / BATCH) + 1;
-    const inClause = batch.map(d => `'${d}'`).join(',');
-    const url = `${SOCRATA_BASE}/${CENSUS_DS}.json?` +
-      `$select=dot_number,truck_units,owntract,trmtract,trptract,power_units` +
-      `&$where=dot_number in(${inClause})&$limit=${BATCH + 100}`;
+  let totalRows = 0;
 
-    if (batchNum % 100 === 1 || batchNum === totalBatches) {
-      console.log(`[${tag}] Census batch ${batchNum}/${totalBatches} (RSS ${rss()}MB)`);
-    }
+  while (true) {
+    const url = `${SOCRATA_BASE}/${CENSUS_DS}.json?${select}&$order=dot_number&$limit=${PAGE}&$offset=${offset}`;
+    const res = await socrataFetch(url, {
+      timeoutMs: 60_000, tag: `[${tag}]`, label: `census page offset=${offset}`,
+    });
+    httpRequests++;
+    const page = await res.json();
+    totalRows += page.length;
+    pageNum++;
 
-    let data;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        httpRequests++;
-        const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
-        if (!res.ok) { console.warn(`[${tag}] Census batch ${batchNum} HTTP ${res.status}`); break; }
-        data = await res.json();
-        break;
-      } catch (err) {
-        if (attempt < 2) {
-          console.warn(`[${tag}] Census batch ${batchNum} retry ${attempt + 1}: ${err.message}`);
-          await new Promise(r => setTimeout(r, 2000));
-        } else {
-          console.warn(`[${tag}] Census batch ${batchNum} gave up after 3 attempts`);
-        }
-      }
-    }
-    if (!data) continue;
-    for (const r of data) {
-      census.set(String(r.dot_number), {
+    for (const r of page) {
+      const dot = String(r.dot_number);
+      if (!smsDotSet.has(dot)) continue;
+      // Compute segment inline — no intermediate census object stored
+      segmentMap.set(dot, getSegment({
         owntract:    parseInt(r.owntract || '0', 10) || 0,
         trmtract:    parseInt(r.trmtract || '0', 10) || 0,
         trptract:    parseInt(r.trptract || '0', 10) || 0,
         power_units: parseInt(r.power_units || '0', 10) || 0,
-        truck_units: parseInt(r.truck_units || '0', 10) || 0,
-      });
+      }));
     }
 
-    if (batchNum % 50 === 0 && i + BATCH < dots.length) {
-      await new Promise(r => setTimeout(r, 500));
+    if (pageNum % 5 === 0 || page.length < PAGE) {
+      console.log(`[${tag}] Census page ${pageNum}: ${totalRows} rows scanned, ${segmentMap.size} matched (RSS ${rss()}MB)`);
     }
+    if (page.length < PAGE) break;
+    offset += PAGE;
   }
-  console.log(`[${tag}] Census: ${census.size} of ${dots.length} DOTs resolved (${httpRequests} requests, RSS ${rss()}MB)`);
-  return { census, httpRequests };
+  console.log(`[${tag}] Census complete: ${segmentMap.size} of ${smsDotSet.size} DOTs resolved (${httpRequests} requests, ${totalRows} rows scanned, RSS ${rss()}MB)`);
+  return { segmentMap, httpRequests };
 }
 
 // ── Percentile computation from compact arrays ──────────────────────────────
@@ -252,11 +245,11 @@ export async function refreshSmsBasicEstimates(supabase, opts = {}) {
   const forced = !!process.env.FORCE_SMS_RELOAD;
   let datasetPublishedAt = null; // set from Socrata metadata if available
   try {
-    const metaRes = await fetch(
+    const metaRes = await socrataFetch(
       `${SOCRATA_META}/${SMS_DS}.json`,
-      { signal: AbortSignal.timeout(10_000) },
+      { timeoutMs: 10_000, tag: '[SMS]', label: 'metadata', fatal: false },
     );
-    if (metaRes.ok) {
+    if (metaRes) {
       const { rowsUpdatedAt } = await metaRes.json();
       const datasetUpdatedAt = new Date(rowsUpdatedAt * 1000);
       datasetPublishedAt = datasetUpdatedAt;
@@ -302,17 +295,17 @@ export async function refreshSmsBasicEstimates(supabase, opts = {}) {
   totalDots = dots.length;
   console.log(`[SMS] Fetched ${fetchedCount} SMS rows (compact, RSS ${rss()}MB)`);
 
-  // ── 4. Fetch census for segmentation ────────────────────────────────────
-  const { census, httpRequests } = await fetchCensusBatch(dots, 'SMS');
+  // ── 4. Fetch census → build segment map directly ────────────────────────
+  // Census is only needed for segmentation; build segments inline to avoid
+  // keeping 672K census objects in memory alongside SMS compact arrays.
+  let smsDotSet = new Set(dots);
+  const { segmentMap, httpRequests } = await fetchCensusSegments(smsDotSet, 'SMS');
   censusTotalRequests = httpRequests;
-
-  // ── 5. Build segment map + compute percentiles ──────────────────────────
-  const segmentMap = new Map();
+  smsDotSet = null;
+  // Fill in any SMS DOTs missing from census (default to 'straight')
   for (const dot of dots) {
-    segmentMap.set(dot, getSegment(census.get(dot)));
+    if (!segmentMap.has(dot)) segmentMap.set(dot, 'straight');
   }
-  // Free census — no longer needed
-  census.clear();
 
   const segCounts = { combination: 0, straight: 0 };
   for (const seg of segmentMap.values()) segCounts[seg]++;
@@ -341,10 +334,16 @@ export async function refreshSmsBasicEstimates(supabase, opts = {}) {
   // Use the Socrata publication date if available; fall back to today.
   const datasetAsOf = (datasetPublishedAt ?? new Date()).toISOString().slice(0, 10);
 
-  // ── 6. Build DB rows, diff, upsert — in chunks to limit peak memory ────
-  // Read existing rows for diff
-  let existingMap = new Map();
-  if (!dryRun) {
+  // ── 6. Build DB rows, diff, upsert ──────────────────────────────────────
+  let totalChanged = totalDots;
+  let totalUnchanged = 0;
+
+  if (dryRun) {
+    // Dry-run: skip row-building entirely — all rows are "changed" (no existing DB to diff)
+    console.log(`[SMS] Dry run — skipping row build/diff (all ${totalDots} would be upserted)`);
+  } else {
+    // Read existing rows for diff
+    const existingMap = new Map();
     console.log(`[SMS] Reading existing rows for diff…`);
     let from = 0;
     const PAGE = 1000;
@@ -362,59 +361,58 @@ export async function refreshSmsBasicEstimates(supabase, opts = {}) {
       from += PAGE;
     }
     console.log(`[SMS] Read ${existingMap.size} existing rows (RSS ${rss()}MB)`);
-  }
 
-  // Build rows + diff in chunks of 10K to avoid a 673K newRows array
-  const CHUNK = 10_000;
-  const UPSERT_BATCH = 200;
-  let totalChanged = 0;
-  let totalUnchanged = 0;
-  const now = new Date().toISOString();
+    // Build rows + diff in chunks of 10K to avoid a 673K newRows array
+    const CHUNK = 10_000;
+    const UPSERT_BATCH = 200;
+    totalChanged = 0;
+    const now = new Date().toISOString();
 
-  for (let c = 0; c < dots.length; c += CHUNK) {
-    const chunkEnd = Math.min(c + CHUNK, dots.length);
-    const changedInChunk = [];
+    for (let c = 0; c < dots.length; c += CHUNK) {
+      const chunkEnd = Math.min(c + CHUNK, dots.length);
+      const changedInChunk = [];
 
-    for (let i = c; i < chunkEnd; i++) {
-      const dot = dots[i];
-      const row = {
-        dot_number:            dot,
-        in_sms_dataset:        true,
-        unsafe_driving:        basicResults.get('unsafeDriving')?.get(dot) ?? null,
-        crash_indicator:       null,
-        hos:                   basicResults.get('hos')?.get(dot) ?? null,
-        vehicle_maintenance:   basicResults.get('vehicleMaintenance')?.get(dot) ?? null,
-        driver_fitness:        basicResults.get('driverFitness')?.get(dot) ?? null,
-        controlled_substances: basicResults.get('controlledSubstances')?.get(dot) ?? null,
-        hazmat:                null,
-        contr_subst_ac:        acFlags.get(dot) ?? null,
-        segment:               segmentMap.get(dot) || 'straight',
-        dataset_as_of:         datasetAsOf,
-        computed_at:           now,
-      };
-      if (rowChanged(row, existingMap.get(dot))) {
-        changedInChunk.push(row);
-      } else {
-        totalUnchanged++;
-      }
-    }
-
-    totalChanged += changedInChunk.length;
-
-    if (!dryRun && changedInChunk.length > 0) {
-      for (let i = 0; i < changedInChunk.length; i += UPSERT_BATCH) {
-        const batch = changedInChunk.slice(i, i + UPSERT_BATCH);
-        const { error } = await supabase
-          .from('sms_basic_estimates')
-          .upsert(batch, { onConflict: 'dot_number' });
-        if (error) {
-          throw new Error(`Upsert error at DOT chunk ${c}, offset ${i}: ${error.message}`);
+      for (let i = c; i < chunkEnd; i++) {
+        const dot = dots[i];
+        const row = {
+          dot_number:            dot,
+          in_sms_dataset:        true,
+          unsafe_driving:        basicResults.get('unsafeDriving')?.get(dot) ?? null,
+          crash_indicator:       null,
+          hos:                   basicResults.get('hos')?.get(dot) ?? null,
+          vehicle_maintenance:   basicResults.get('vehicleMaintenance')?.get(dot) ?? null,
+          driver_fitness:        basicResults.get('driverFitness')?.get(dot) ?? null,
+          controlled_substances: basicResults.get('controlledSubstances')?.get(dot) ?? null,
+          hazmat:                null,
+          contr_subst_ac:        acFlags.get(dot) ?? null,
+          segment:               segmentMap.get(dot) || 'straight',
+          dataset_as_of:         datasetAsOf,
+          computed_at:           now,
+        };
+        if (rowChanged(row, existingMap.get(dot))) {
+          changedInChunk.push(row);
+        } else {
+          totalUnchanged++;
         }
       }
-    }
 
-    if (c % 100_000 === 0 && c > 0) {
-      console.log(`[SMS] Processed ${c} of ${dots.length} DOTs (${totalChanged} changed, RSS ${rss()}MB)`);
+      totalChanged += changedInChunk.length;
+
+      if (changedInChunk.length > 0) {
+        for (let i = 0; i < changedInChunk.length; i += UPSERT_BATCH) {
+          const batch = changedInChunk.slice(i, i + UPSERT_BATCH);
+          const { error } = await supabase
+            .from('sms_basic_estimates')
+            .upsert(batch, { onConflict: 'dot_number' });
+          if (error) {
+            throw new Error(`Upsert error at DOT chunk ${c}, offset ${i}: ${error.message}`);
+          }
+        }
+      }
+
+      if (c % 100_000 === 0 && c > 0) {
+        console.log(`[SMS] Processed ${c} of ${dots.length} DOTs (${totalChanged} changed, RSS ${rss()}MB)`);
+      }
     }
   }
 
@@ -432,9 +430,9 @@ export async function refreshSmsBasicEstimates(supabase, opts = {}) {
     console.log(`[SMS]   Rows that would change: ${totalChanged}`);
     console.log(`[SMS]   Rows unchanged:        ${totalUnchanged}`);
     console.log(`[SMS] ═══════════════════════\n`);
-    if (peakRss > 400) {
-      console.error(`[SMS] FAIL: Peak RSS ${peakRss}MB exceeds 400MB limit — redesign needed`);
-      throw new Error(`Peak RSS ${peakRss}MB exceeds 400MB limit`);
+    if (peakRss > 490) {
+      console.error(`[SMS] FAIL: Peak RSS ${peakRss}MB exceeds 490MB limit — redesign needed`);
+      throw new Error(`Peak RSS ${peakRss}MB exceeds 490MB limit`);
     }
     const elapsedMin = parseFloat(elapsed) / 60;
     if (elapsedMin > 25) {

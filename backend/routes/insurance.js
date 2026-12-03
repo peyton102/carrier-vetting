@@ -6,10 +6,9 @@
 
 import express from 'express';
 import { createClient } from '@supabase/supabase-js';
+import { SOCRATA_BASE, socrataHeaders } from '../lib/socrata.js';
 
 const router = express.Router();
-
-const SOCRATA_BASE        = 'https://data.transportation.gov/resource';
 const INSUR_ACTIVE_DS     = 'c5y8-a4uz';   // Active BIPD filings (BMC-35, BMC-91, BMC-91X)
 const INSUR_HISTORY_DS    = '3uet-3z4i';   // Historical BIPD filings
 const HISTORY_TIMEOUT_MS  = 5_000;          // Per-lookup Socrata timeout for history
@@ -65,9 +64,10 @@ export async function fetchInsuranceHistory(dot) {
     const activeUrl  = `${SOCRATA_BASE}/${INSUR_ACTIVE_DS}.json?$where=${encodeURIComponent(where)}&${activeFields}&${order}&${limit}`;
     const historyUrl = `${SOCRATA_BASE}/${INSUR_HISTORY_DS}.json?$where=${encodeURIComponent(where)}&${historyFields}&${order}&${limit}`;
 
+    const hdrs = socrataHeaders();
     const [activeRes, historyRes] = await Promise.all([
-      fetch(activeUrl,  { signal: AbortSignal.timeout(HISTORY_TIMEOUT_MS) }),
-      fetch(historyUrl, { signal: AbortSignal.timeout(HISTORY_TIMEOUT_MS) }),
+      fetch(activeUrl,  { headers: hdrs, signal: AbortSignal.timeout(HISTORY_TIMEOUT_MS) }),
+      fetch(historyUrl, { headers: hdrs, signal: AbortSignal.timeout(HISTORY_TIMEOUT_MS) }),
     ]);
 
     // Log non-OK responses for diagnosis — Socrata 400s indicate schema mismatches.

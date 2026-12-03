@@ -5,6 +5,7 @@
 // Uses the shared FMCSA_WEBKEY from .env — one key for the whole platform.
 
 import express from 'express';
+import { SOCRATA_BASE, socrataHeaders } from '../lib/socrata.js';
 
 const router           = express.Router();
 const BASE             = 'https://mobile.fmcsa.dot.gov/qc/services';
@@ -595,7 +596,6 @@ export async function fmcsaMcLookup(mc, webKey) {
 // REINSTATED, etc.).  Used when QCMobile /authority has no date fields.
 const AUTH_HIST_DS        = 'yu5v-wbh6';
 const AUTH_HIST_TIMEOUT   = 5_000;
-const SOCRATA_BASE        = 'https://data.transportation.gov/resource';
 // Only common/contract carrier authority types — ignore broker rows.
 const CARRIER_AUTH_TYPES  = new Set([
   'motor carrier of property (except household goods)',
@@ -617,7 +617,7 @@ export async function fetchSocrataGrantDate(dot) {
   try {
     const where = `usdot_number='${dot}'`;
     const url = `${SOCRATA_BASE}/${AUTH_HIST_DS}.json?$where=${encodeURIComponent(where)}&$order=status_change_date ASC&$limit=200`;
-    const r = await fetch(url, { signal: AbortSignal.timeout(AUTH_HIST_TIMEOUT) });
+    const r = await fetch(url, { headers: socrataHeaders(), signal: AbortSignal.timeout(AUTH_HIST_TIMEOUT) });
     if (!r.ok) {
       console.warn(`[AUTH-HIST] Socrata HTTP ${r.status} for DOT ${dot} (${ms(t)})`);
       return { date: '', error: `Socrata HTTP ${r.status}`, reinstatementNote: null };
