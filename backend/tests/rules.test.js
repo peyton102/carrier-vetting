@@ -4,7 +4,7 @@
 import { runVettingRules, DEFAULT_SETTINGS, classifyEmailMatch } from '../lib/rules_engine.js';
 import { generateVettingPDF } from '../lib/pdf_generator.js';
 import { mergeResults, applyToSubmission, detectEdits, validateLookupRow, applyStricterEdits } from '../lib/lookup_merge.js';
-import { refreshInsuranceCancellations, refreshOosOrders, refreshSaferRevocations, refreshMotusSuspensions, runPostRefreshChecks, withLoadTimeout, isDeliveryWithin8Hours } from '../lib/monitor.js';
+import { refreshInsuranceCancellations, refreshOosOrders, refreshSaferRevocations, refreshMotusSuspensions, runPostRefreshChecks, withLoadTimeout, isDeliveryWithin8Hours, filterAlertableReasons } from '../lib/monitor.js';
 import { fmcsaMcLookup, parseSaferInspections, extractGrantDate, fetchSocrataGrantDate } from '../routes/fmcsa.js';
 import { fetchInsuranceHistory } from '../routes/insurance.js';
 import { createHash } from 'crypto';
@@ -3329,6 +3329,56 @@ export async function runAll() {
 
   results.push(await t('isDeliveryWithin8Hours: invalid date string → false', async () => {
     assert(isDeliveryWithin8Hours('not-a-date') === false, 'invalid string should be false');
+  }));
+
+  // ── False-alert suppression: booking reasons suppress identical monitoring alerts ──
+
+  results.push(await t('monitoring: low inspection volume at booking + unchanged → 0 alerts', async () => {
+    // Simulate: carrier was booked with "Only 1 vehicle inspection" HOLD (overridden by manager).
+    // On monitoring re-check, the same finding is present. filterAlertableReasons must suppress it.
+    const bookingReasons = [
+      'Only 1 vehicle inspection in 24 months (minimum 3 required for reliable percentile evaluation) — route to supervisor for manual review',
+    ];
+    // Monitoring re-check produces the exact same reason
+    const currentReasons = [
+      'Only 1 vehicle inspection in 24 months (minimum 3 required for reliable percentile evaluation) — route to supervisor for manual review',
+    ];
+    const alertable = filterAlertableReasons(currentReasons, bookingReasons);
+    assert(alertable.length === 0,
+      `identical booking reason should be suppressed, got ${alertable.length} alert(s): ${JSON.stringify(alertable)}`);
+  }));
+
+  results.push(await t('monitoring: booking reason suppressed + new issue → only new issue alerts', async () => {
+    const bookingReasons = [
+      'Only 1 vehicle inspection in 24 months (minimum 3 required for reliable percentile evaluation) — route to supervisor for manual review',
+    ];
+    const currentReasons = [
+      'Only 1 vehicle inspection in 24 months (minimum 3 required for reliable percentile evaluation) — route to supervisor for manual review',
+      'Unsafe Driving BASIC at 72% — exceeds 65% threshold',
+    ];
+    const alertable = filterAlertableReasons(currentReasons, bookingReasons);
+    assert(alertable.length === 1, `expected 1 alertable reason, got ${alertable.length}`);
+    assert(/Unsafe Driving/i.test(alertable[0]), `expected Unsafe Driving alert, got: ${alertable[0]}`);
+  }));
+
+  results.push(await t('monitoring: no booking reasons → all current reasons alert', async () => {
+    const currentReasons = [
+      'Only 0 vehicle inspections in 24 months (minimum 3 required for reliable percentile evaluation) — route to supervisor for manual review',
+    ];
+    const alertable = filterAlertableReasons(currentReasons, []);
+    assert(alertable.length === 1, `no booking reasons should mean all current reasons alert`);
+  }));
+
+  results.push(await t('monitoring: escalation from booking (insurance expiry → expired) still alerts', async () => {
+    const bookingReasons = [
+      'Auto liability insurance expires in 20 days — confirm renewal before booking',
+    ];
+    const currentReasons = [
+      'Auto liability insurance expired',
+    ];
+    const alertable = filterAlertableReasons(currentReasons, bookingReasons);
+    assert(alertable.length === 1, `escalation (expiry→expired) must still alert`);
+    assert(/expired/i.test(alertable[0]), `expected expired alert, got: ${alertable[0]}`);
   }));
 
   return results;

@@ -409,7 +409,7 @@ const ESCALATIONS = {
  *  - Same category as overridden reason → suppress
  *  - Escalation of an overridden reason (HOLD → RED) → alert
  */
-function filterAlertableReasons(currentReasons, overriddenReasons) {
+export function filterAlertableReasons(currentReasons, overriddenReasons) {
   if (!overriddenReasons?.length) return currentReasons;
 
   const overriddenCats = new Set(overriddenReasons.map(categorizeReason));
@@ -497,19 +497,21 @@ async function checkSingleLoad(load, settings, tenantEmail, supabase, webKey, sw
   let newStatus = 'ok';
   let fmcsaFailCount = load.fmcsa_fail_count ?? 0;
 
-  // Fetch original vetting reasons if the load was booked with an override.
-  // We suppress re-alerting on the same issues the manager already approved.
-  let overriddenReasons = [];
+  // Fetch original vetting reasons — suppress re-alerting on issues already
+  // present at booking time. This covers both overrides (HOLD → booked anyway)
+  // and normal APPROVEs whose reasons stayed the same.
+  // Note: vetting_logs.verdict is the ORIGINAL verdict (never updated to
+  // "APPROVED WITH OVERRIDE" — that lives in vetting_overrides), so we load
+  // reasons regardless of verdict.
+  let bookingReasons = [];
   if (load.vetting_log_id) {
     try {
       const { data: origLog } = await supabase
         .from('vetting_logs')
-        .select('verdict, reasons')
+        .select('reasons')
         .eq('id', load.vetting_log_id)
         .single();
-      if (origLog?.verdict === 'APPROVED WITH OVERRIDE') {
-        overriddenReasons = origLog.reasons || [];
-      }
+      bookingReasons = origLog?.reasons || [];
     } catch (_) { /* non-fatal — missing log just means no suppression */ }
   }
 
@@ -530,7 +532,7 @@ async function checkSingleLoad(load, settings, tenantEmail, supabase, webKey, sw
     const result      = runVettingRules(carrierData, settings);
 
     if (result.tier !== 'GREEN') {
-      const alertable = filterAlertableReasons(result.reasons, overriddenReasons)
+      const alertable = filterAlertableReasons(result.reasons, bookingReasons)
         .map(monitorReason);
       if (alertable.length > 0) {
         alertType = 'status_change';
