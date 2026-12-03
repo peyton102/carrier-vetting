@@ -100,6 +100,8 @@ export function generateVettingPDF(opts) {
       const s = (fieldSources || {})[field];
       if (s === 'fmcsa')      return 'FMCSA';
       if (s === 'saferwatch') return 'SW';
+      // SMS estimates: use full sourceLabel (e.g. "Estimated, FMCSA SMS Nov 2026")
+      if (s === 'sms')        return (d._autoFilled || {})[field]?.sourceLabel || 'Estimated';
       return null;
     };
 
@@ -181,9 +183,11 @@ export function generateVettingPDF(opts) {
       doc.moveDown(0.3);
       const swBannerY = doc.y;
       doc.rect(L, swBannerY, W, 20).fill('#fef3c7');
+      const bannerText = d.smsIsEstimated
+        ? 'SaferWatch not connected. BASICs and drug/alcohol estimated from FMCSA SMS data; cargo insurance not reviewed.'
+        : 'SaferWatch: not connected \u2014 BASIC scores, cargo insurance, and drug/alcohol data not available for this lookup';
       doc.fontSize(8).font('Helvetica-Bold').fillColor(C.yellow)
-         .text('SaferWatch: not connected — BASIC scores, cargo insurance, and drug/alcohol data not available for this lookup',
-               L + 6, swBannerY + 6, { width: W - 12, align: 'center' });
+         .text(bannerText, L + 6, swBannerY + 6, { width: W - 12, align: 'center' });
       doc.y = swBannerY + 24;
     }
 
@@ -359,8 +363,11 @@ export function generateVettingPDF(opts) {
     swNcBasic(
       `Vehicle Driver-Observed BASIC (${cfg.basicVehicleDriverObservedAction === 'reject' ? 'REJECT' : 'HOLD'} at or above ${cfg.basicVehicleDriverObservedThreshold}%)`,
       d.vehicleDriverObservedBasic, cfg.basicVehicleDriverObservedThreshold, src('vehicleDriverObservedBasic'));
+    const dfInfoOnly = Array.isArray(d.smsInformationalBasics) && d.smsInformationalBasics.includes('driverFitness');
     swNcBasic(
-      `Driver Fitness BASIC (${cfg.basicDriverFitnessAction === 'reject' ? 'REJECT' : 'HOLD'} at or above ${cfg.basicDriverFitnessThreshold}%)`,
+      dfInfoOnly
+        ? 'Driver Fitness BASIC (Estimated, informational only, not used in verdict)'
+        : `Driver Fitness BASIC (${cfg.basicDriverFitnessAction === 'reject' ? 'REJECT' : 'HOLD'} at or above ${cfg.basicDriverFitnessThreshold}%)`,
       d.driverFitnessBasic, cfg.basicDriverFitnessThreshold, src('driverFitnessBasic'),
       bs.driverFitness === 'ok' && parseFloat(d.driverFitnessBasic) === 0 ? '0.00% (no FMCSA percentile assigned)' : null);
     autoFilledNote(doc, L, W, d, 'driverFitnessBasic');

@@ -359,7 +359,7 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
       if (isNaN(d.getTime())) return '';
       return d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
     })();
-    const smsSourceLabel = `Estimated, FMCSA SMS ${monthLabel} (Torevez)`;
+    const smsSourceLabel = `Estimated, FMCSA SMS ${monthLabel}`;
 
     // Map SMS BASIC keys → form field names
     const SMS_BASIC_MAP = {
