@@ -3381,5 +3381,66 @@ export async function runAll() {
     assert(/expired/i.test(alertable[0]), `expected expired alert, got: ${alertable[0]}`);
   }));
 
+  // ── Category-based matching: number changes in same category → suppressed ──
+
+  results.push(await t('monitoring: inspection count changes (1→2) → same category, suppressed', async () => {
+    const bookingReasons = [
+      'Only 1 vehicle inspection in 24 months (minimum 3 required for reliable percentile evaluation) — route to supervisor for manual review',
+    ];
+    const currentReasons = [
+      'Only 2 vehicle inspections in 24 months (minimum 3 required for reliable percentile evaluation) — route to supervisor for manual review',
+    ];
+    const alertable = filterAlertableReasons(currentReasons, bookingReasons);
+    assert(alertable.length === 0,
+      `same low_volume category with different count should be suppressed, got: ${JSON.stringify(alertable)}`);
+  }));
+
+  results.push(await t('monitoring: insurance expiry countdown (29d→28d) → same category, suppressed', async () => {
+    const bookingReasons = [
+      'Auto liability insurance expires in 29 days — confirm renewal before booking',
+    ];
+    const currentReasons = [
+      'Auto liability insurance expires in 28 days — confirm renewal before booking',
+    ];
+    const alertable = filterAlertableReasons(currentReasons, bookingReasons);
+    assert(alertable.length === 0,
+      `same auto_insurance_expiry category with different day count should be suppressed, got: ${JSON.stringify(alertable)}`);
+  }));
+
+  // ── Escalation: same domain but worse severity → must alert ──
+
+  results.push(await t('monitoring: cargo insurance expiry → expired escalation alerts', async () => {
+    const bookingReasons = [
+      'Cargo insurance expires in 15 days — confirm renewal before booking',
+    ];
+    const currentReasons = [
+      'Cargo insurance expired',
+    ];
+    const alertable = filterAlertableReasons(currentReasons, bookingReasons);
+    assert(alertable.length === 1, `cargo expiry→expired escalation must alert`);
+  }));
+
+  results.push(await t('monitoring: OOS yellow → hard-block escalation alerts', async () => {
+    const bookingReasons = [
+      'Truck OOS rate above national average — elevated risk',
+    ];
+    const currentReasons = [
+      'Vehicle OOS rate exceeds hard limit of 35%',
+    ];
+    const alertable = filterAlertableReasons(currentReasons, bookingReasons);
+    assert(alertable.length === 1, `OOS yellow→hard escalation must alert`);
+  }));
+
+  results.push(await t('monitoring: authority age → authority revoked escalation alerts', async () => {
+    const bookingReasons = [
+      'Operating authority age under 365 days',
+    ];
+    const currentReasons = [
+      'Operating authority is Not Authorized — carrier cannot legally operate',
+    ];
+    const alertable = filterAlertableReasons(currentReasons, bookingReasons);
+    assert(alertable.length === 1, `authority age→revoked escalation must alert`);
+  }));
+
   return results;
 }
