@@ -29,10 +29,10 @@
 import express from 'express';
 import { createClient } from '@supabase/supabase-js';
 import { fetchSettings } from '../lib/settings.js';
+import { SOCRATA_BASE, socrataHeaders } from '../lib/socrata.js';
 
 const router = express.Router();
 
-const SOCRATA_BASE = 'https://data.transportation.gov/resource';
 const CC_DS = 'az4n-8mr2';  // Company Census File (live Socrata)
 // OOS orders, revocations, and suspensions are mirrored into Supabase daily by
 // monitor.js: p2mt-9ige → oos_orders | sa6p-acbp → safer_revocations | wb4f-neki → motus_suspensions
@@ -46,9 +46,7 @@ const CACHE_VERSION = '3';
 function ms(start) { return `${Date.now() - start}ms`; }
 
 function socrataUrl(ds, where, select, limit) {
-  const token  = process.env.SOCRATA_APP_TOKEN ?? '';
   const params = new URLSearchParams({ '$where': where, '$select': select, '$limit': String(limit) });
-  if (token) params.set('$$app_token', token);
   return `${SOCRATA_BASE}/${ds}.json?${params}`;
 }
 
@@ -71,7 +69,7 @@ async function sq(ds, where, select, limit = 10, label = '') {
     // Probe with 4s on the first real attempt; all retries (including slow) use 15s.
     const timeoutMs = (!slowRetried && attempt === 0) ? SLOW_ABORT_MS : 15_000;
     try {
-      const r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+      const r = await fetch(url, { headers: socrataHeaders(), signal: AbortSignal.timeout(timeoutMs) });
       if (r.status === 429) throw new Error(`Socrata ${ds} rate limited`);
       if (!r.ok)            throw new Error(`Socrata ${ds} HTTP ${r.status}`);
       const j = await r.json();
