@@ -31,6 +31,25 @@ export function isDeliveryWithin8Hours(deliveryDate) {
 
 function str(v) { return v != null ? String(v) : ''; }
 
+/**
+ * Normalize insurer name for comparison (not display).
+ * Uppercases, strips punctuation, and canonicalizes common abbreviations
+ * so "CANAL INSURANCE CO." == "Canal Insurance Company".
+ */
+export function normalizeInsurerName(name) {
+  if (!name) return '';
+  let n = name.toUpperCase().replace(/[.,'"()]/g, '').trim();
+  // Canonical forms — order matters: longer phrases first
+  n = n.replace(/\bRISK RETENTION GROUP\b/g, 'RRG');
+  n = n.replace(/\bINCORPORATED\b/g, 'INC');
+  n = n.replace(/\bCORPORATION\b/g, 'CORP');
+  n = n.replace(/\bCOMPANY\b/g, 'CO');
+  n = n.replace(/\bINSURANCE\b/g, 'INS');
+  n = n.replace(/\s&\s/g, ' AND ');
+  // Collapse whitespace
+  return n.replace(/\s+/g, ' ').trim();
+}
+
 function parseMoney(raw) {
   if (raw == null || raw === '') return '';
   const n = parseFloat(String(raw).replace(/[$,\s]/g, ''));
@@ -1133,7 +1152,8 @@ export async function runPostRefreshChecks(supabase) {
       }
 
       // Insurer changed — only when we successfully got the current insurer
-      if (!insurerSkipped && item.last_insurer && item.last_insurer !== curInsurerName) {
+      if (!insurerSkipped && item.last_insurer &&
+          normalizeInsurerName(item.last_insurer) !== normalizeInsurerName(curInsurerName)) {
         issues.push(`Insurer changed from "${item.last_insurer}" to "${curInsurerName}"`);
       }
 

@@ -4,7 +4,7 @@
 import { runVettingRules, DEFAULT_SETTINGS, classifyEmailMatch } from '../lib/rules_engine.js';
 import { generateVettingPDF } from '../lib/pdf_generator.js';
 import { mergeResults, applyToSubmission, detectEdits, validateLookupRow, applyStricterEdits } from '../lib/lookup_merge.js';
-import { refreshInsuranceCancellations, refreshOosOrders, refreshSaferRevocations, refreshMotusSuspensions, runPostRefreshChecks, withLoadTimeout, isDeliveryWithin8Hours, filterAlertableReasons } from '../lib/monitor.js';
+import { refreshInsuranceCancellations, refreshOosOrders, refreshSaferRevocations, refreshMotusSuspensions, runPostRefreshChecks, withLoadTimeout, isDeliveryWithin8Hours, filterAlertableReasons, normalizeInsurerName } from '../lib/monitor.js';
 import { fmcsaMcLookup, parseSaferInspections, extractGrantDate, fetchSocrataGrantDate } from '../routes/fmcsa.js';
 import { fetchInsuranceHistory } from '../routes/insurance.js';
 import { createHash } from 'crypto';
@@ -2060,6 +2060,69 @@ export async function runAll() {
     // No insurer-change alert (we can't track what we don't know)
     const alertInserts = inserts.filter(i => i.table === 'monitoring_alerts');
     assert(alertInserts.length === 0, `expected 0 alerts when insurer unavailable, got ${alertInserts.length}`);
+  }));
+
+  // ── Insurer name normalization ──────────────────────────────────────────────
+
+  results.push(await t('normalizeInsurerName: CO. == Company', () => {
+    assert(normalizeInsurerName('CANAL INSURANCE CO.') === normalizeInsurerName('Canal Insurance Company'),
+      'CO. and Company should normalize the same');
+  }));
+
+  results.push(await t('normalizeInsurerName: INC vs INCORPORATED, & vs AND', () => {
+    assert(normalizeInsurerName('ACME TRUCKING INC.') === normalizeInsurerName('Acme Trucking Incorporated'),
+      'INC and INCORPORATED should normalize the same');
+    assert(normalizeInsurerName('SMITH & JONES INS') === normalizeInsurerName('Smith And Jones Insurance'),
+      '& / AND and INS / INSURANCE should normalize the same');
+  }));
+
+  results.push(await t('normalizeInsurerName: CORP vs CORPORATION, RRG', () => {
+    assert(normalizeInsurerName('NATIONAL CORP') === normalizeInsurerName('National Corporation'),
+      'CORP and CORPORATION should normalize the same');
+    assert(normalizeInsurerName('ABC RRG') === normalizeInsurerName('ABC Risk Retention Group'),
+      'RRG and Risk Retention Group should normalize the same');
+  }));
+
+  results.push(await t('normalizeInsurerName: different insurers stay different', () => {
+    assert(normalizeInsurerName('Great West Casualty') !== normalizeInsurerName('Canal Insurance Co'),
+      'different insurers must not normalize to the same value');
+  }));
+
+  results.push(await t('normalizeInsurerName: null/empty → empty string', () => {
+    assert(normalizeInsurerName(null) === '', 'null should return empty');
+    assert(normalizeInsurerName('') === '', 'empty should return empty');
+  }));
+
+  // PR-9. Same insurer, different format → no alert
+  results.push(await t('POST-REFRESH: same insurer different format → no alert', async () => {
+    const row = { id: 'w9', tenant_id: 'test-brokerage', dot_number: '1835635', carrier_name: 'Test',
+      last_insurer: 'CANAL INSURANCE CO.', last_authority_status: 'A/NONE/Y', last_fmcsa_liability: 1000000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
+    const { supa, updates, inserts, restoreFetch } = makePostRefreshMocks({
+      watchedRows: [row], fmcsaSnap: FMCSA_CARRIER, insurerName: 'Canal Insurance Company',
+    });
+    try {
+      await runPostRefreshChecks(supa);
+    } finally { restoreFetch(); }
+    const alertInserts = inserts.filter(i => i.table === 'monitoring_alerts');
+    assert(alertInserts.length === 0, `expected 0 alerts for same insurer different format, got ${alertInserts.length}`);
+    // Display name still updated to the new format
+    const upd = updates.find(u => u.id === 'w9');
+    assert(upd?.data.last_insurer === 'Canal Insurance Company',
+      `last_insurer should be updated to new display name, got: ${upd?.data.last_insurer}`);
+  }));
+
+  // PR-10. Actually different insurer → alert fires
+  results.push(await t('POST-REFRESH: genuinely different insurer → alert fires', async () => {
+    const row = { id: 'w10', tenant_id: 'test-brokerage', dot_number: '1835635', carrier_name: 'Test',
+      last_insurer: 'Canal Insurance Co.', last_authority_status: 'A/NONE/Y', last_fmcsa_liability: 1000000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
+    const { supa, updates, inserts, restoreFetch } = makePostRefreshMocks({
+      watchedRows: [row], fmcsaSnap: FMCSA_CARRIER, insurerName: 'Great West Casualty Company',
+    });
+    try {
+      await runPostRefreshChecks(supa);
+    } finally { restoreFetch(); }
+    const alertInserts = inserts.filter(i => i.table === 'monitoring_alerts');
+    assert(alertInserts.length === 1, `expected 1 alert for different insurer, got ${alertInserts.length}`);
   }));
 
   // ── Ghost-carrier: missing inspection data must never REJECT ──────────────
