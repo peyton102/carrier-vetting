@@ -272,7 +272,10 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
   ];
   const hasBASICData = basicValues.some(v => v != null && v !== '' && !isNaN(parseFloat(v)));
 
-  const runBASICChecks = hasBASICData && inspKnown && !lowVolume;
+  // Real percentiles from SW/FMCSA are ALWAYS evaluated against tenant thresholds.
+  // Low vehicle-inspection volume produces an independent HOLD warning but never
+  // suppresses BASIC threshold checks — a reported percentile is a reported percentile.
+  const runBASICChecks = hasBASICData;
 
   // ── Authority age ─────────────────────────────────────────────────────────
   const authorityDays = d.authorityGrantDate

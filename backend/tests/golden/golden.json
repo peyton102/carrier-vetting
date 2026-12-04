@@ -121,5 +121,10 @@
     "name": "NACE TOWING LLC",
     "no-sw": { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections", "Authority age"] },
     "sw":    { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections", "Authority age"] }
+  },
+  "500908": {
+    "name": "TERRY G KILBY",
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["vehicle inspection", "minimum"] },
+    "sw":    { "verdict": "REJECT", "keyReasons": ["Unsafe Driving BASIC 63%"] }
   }
 }
