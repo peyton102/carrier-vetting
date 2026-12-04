@@ -38,7 +38,8 @@ function str(v) { return v != null ? String(v) : ''; }
  */
 export function normalizeInsurerName(name) {
   if (!name) return '';
-  let n = name.toUpperCase().replace(/[.,'"()]/g, '').trim();
+  let n = name.replace(/\s*\((SW|FMCSA)\)\s*$/i, '').trim();
+  n = n.toUpperCase().replace(/[.,'"()]/g, '').trim();
   // Canonical forms — order matters: longer phrases first
   n = n.replace(/\bRISK RETENTION GROUP\b/g, 'RRG');
   n = n.replace(/\bINCORPORATED\b/g, 'INC');
@@ -1117,8 +1118,8 @@ export async function runPostRefreshChecks(supabase) {
       }
       const swInsurer = swInsurerCache.get(dot);
       if (swInsurer) {
-        curInsurerName = `${swInsurer} (SW)`;
-        console.log(`[POST-REFRESH] DOT ${dot}: Socrata has no rows, using SW insurer: ${curInsurerName}`);
+        curInsurerName = swInsurer;
+        console.log(`[POST-REFRESH] DOT ${dot}: Socrata has no rows, using SW insurer: ${curInsurerName} (source: SW)`);
       } else if (qcLiability != null && qcLiability > 0) {
         console.log(`[POST-REFRESH] DOT ${dot}: insurer name unavailable, tracking liability amount only ($${Number(qcLiability).toLocaleString()} on file per FMCSA)`);
         curInsurerName = null; // skip insurer tracking, liability still tracked below

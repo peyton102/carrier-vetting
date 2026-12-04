@@ -1994,7 +1994,7 @@ export async function runAll() {
     assert(alertInserts.length === 0, `expected 0 alerts on baseline, got ${alertInserts.length}`);
   }));
 
-  // PR-6. No Socrata rows + SW tenant → SW insurer fallback, tracked with "(SW)" label
+  // PR-6. No Socrata rows + SW tenant → SW insurer fallback, name stored without source label
   results.push(await t('POST-REFRESH: noSocrataRows + SW tenant → SW insurer fallback, insurer change alert', async () => {
     const row = { id: 'w6', tenant_id: 'test-brokerage', dot_number: '1887601', carrier_name: 'Old Policy Carrier',
       last_insurer: 'Great West Casualty', last_authority_status: 'A/NONE/Y', last_fmcsa_liability: 750000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
@@ -2008,9 +2008,9 @@ export async function runAll() {
     } finally { restoreFetch(); }
     const upd = updates.find(u => u.id === 'w6');
     assert(upd, 'row should be updated');
-    // SW insurer name saved with (SW) label
-    assert(upd.data.last_insurer === 'NATIONAL INDEMNITY COMPANY (SW)',
-      `last_insurer should be SW fallback, got: ${upd.data.last_insurer}`);
+    // SW insurer name saved without source label
+    assert(upd.data.last_insurer === 'NATIONAL INDEMNITY COMPANY',
+      `last_insurer should be SW fallback without label, got: ${upd.data.last_insurer}`);
     // Insurer changed from stored value → alert expected
     const alertInserts = inserts.filter(i => i.table === 'monitoring_alerts');
     assert(alertInserts.length === 1, `expected 1 alert for insurer change, got ${alertInserts.length}`);
@@ -2030,9 +2030,9 @@ export async function runAll() {
     const upd = updates.find(u => u.id === 'w7');
     assert(upd, 'row must be updated');
     assert(upd.data.baseline_saved_at, 'baseline_saved_at must be set');
-    // SW insurer baselined with (SW) label
-    assert(upd.data.last_insurer === 'NATIONAL INDEMNITY COMPANY (SW)',
-      `last_insurer should be SW fallback, got: ${upd.data.last_insurer}`);
+    // SW insurer baselined without source label
+    assert(upd.data.last_insurer === 'NATIONAL INDEMNITY COMPANY',
+      `last_insurer should be SW fallback without label, got: ${upd.data.last_insurer}`);
     // Authority and liability still saved
     assert(upd.data.last_authority_status, 'authority should still be saved');
     assert(upd.data.last_fmcsa_liability === 750000, `liability should be 750000, got ${upd.data.last_fmcsa_liability}`);
@@ -2088,6 +2088,13 @@ export async function runAll() {
       'different insurers must not normalize to the same value');
   }));
 
+  results.push(await t('normalizeInsurerName: strips trailing (SW) and (FMCSA) labels', () => {
+    assert(normalizeInsurerName('CANAL INSURANCE CO. (SW)') === normalizeInsurerName('Canal Insurance Company'),
+      '(SW) label should be stripped before normalization');
+    assert(normalizeInsurerName('Great West Casualty (FMCSA)') === normalizeInsurerName('Great West Casualty'),
+      '(FMCSA) label should be stripped before normalization');
+  }));
+
   results.push(await t('normalizeInsurerName: null/empty → empty string', () => {
     assert(normalizeInsurerName(null) === '', 'null should return empty');
     assert(normalizeInsurerName('') === '', 'empty should return empty');
@@ -2123,6 +2130,43 @@ export async function runAll() {
     } finally { restoreFetch(); }
     const alertInserts = inserts.filter(i => i.table === 'monitoring_alerts');
     assert(alertInserts.length === 1, `expected 1 alert for different insurer, got ${alertInserts.length}`);
+  }));
+
+  // PR-11. last_insurer null (previously skipped) → SW now returns name → save silently, no alert
+  results.push(await t('POST-REFRESH: null last_insurer → new name saved silently, no alert', async () => {
+    const row = { id: 'w11', tenant_id: 'test-brokerage', dot_number: '1887601', carrier_name: 'Old Policy Carrier',
+      last_insurer: null, last_authority_status: 'A/NONE/Y', last_fmcsa_liability: 750000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
+    const { supa, updates, inserts, restoreFetch } = makePostRefreshMocks({
+      watchedRows: [row], fmcsaSnap: { ...FMCSA_CARRIER, bipdInsuranceOnFile: 750 },
+      insurerName: null, swBipdInsurer: 'CANAL INSURANCE CO.',
+    });
+    try {
+      await runPostRefreshChecks(supa);
+    } finally { restoreFetch(); }
+    const alertInserts = inserts.filter(i => i.table === 'monitoring_alerts');
+    assert(alertInserts.length === 0, `expected 0 alerts when last_insurer was null, got ${alertInserts.length}`);
+    const upd = updates.find(u => u.id === 'w11');
+    assert(upd, 'row must be updated');
+    assert(upd.data.last_insurer === 'CANAL INSURANCE CO.',
+      `last_insurer should be saved without source label, got: ${upd.data.last_insurer}`);
+  }));
+
+  // PR-12. Legacy stored "(SW)" label in last_insurer vs Socrata name → no alert
+  results.push(await t('POST-REFRESH: stored "CANAL INSURANCE CO. (SW)" vs Socrata "Canal Insurance Company" → no alert', async () => {
+    const row = { id: 'w12', tenant_id: 'test-brokerage', dot_number: '1835635', carrier_name: 'Test',
+      last_insurer: 'CANAL INSURANCE CO. (SW)', last_authority_status: 'A/NONE/Y', last_fmcsa_liability: 1000000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
+    const { supa, updates, inserts, restoreFetch } = makePostRefreshMocks({
+      watchedRows: [row], fmcsaSnap: FMCSA_CARRIER, insurerName: 'Canal Insurance Company',
+    });
+    try {
+      await runPostRefreshChecks(supa);
+    } finally { restoreFetch(); }
+    const alertInserts = inserts.filter(i => i.table === 'monitoring_alerts');
+    assert(alertInserts.length === 0, `expected 0 alerts for same insurer with legacy (SW) label, got ${alertInserts.length}`);
+    // Display name updated to Socrata's version (no label)
+    const upd = updates.find(u => u.id === 'w12');
+    assert(upd?.data.last_insurer === 'Canal Insurance Company',
+      `last_insurer should update to Socrata name, got: ${upd?.data.last_insurer}`);
   }));
 
   // ── Ghost-carrier: missing inspection data must never REJECT ──────────────
