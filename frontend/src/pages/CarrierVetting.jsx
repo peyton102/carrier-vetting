@@ -345,6 +345,7 @@ export default function CarrierVetting({ settings }) {
   const [fmcsaLastAttemptAt, setFmcsaLastAttemptAt] = useState(null);
   const [marking,            setMarking]            = useState(false);
   const [marked,             setMarked]             = useState(false);
+  const [deliveryDate,       setDeliveryDate]       = useState('');
   const [finalVerdict,       setFinalVerdict]       = useState(null);
   // Input border style by source: blue=SaferWatch, green=FMCSA, plain=manual
   const fi = (name) => {
@@ -770,6 +771,7 @@ export default function CarrierVetting({ settings }) {
           carrier_name:   row.carrier_name,
           mc_number:      row.mc_number,
           started_by:     row.dispatcher,
+          delivery_date:  deliveryDate || undefined,
         }),
       });
       const data = await res.json();
@@ -793,6 +795,7 @@ export default function CarrierVetting({ settings }) {
     setFmcsaLastAttemptAt(null);
     setMarking(false);
     setMarked(false);
+    setDeliveryDate('');
     setFinalVerdict(null);
     setSwData(null);
     setFieldSources({});
@@ -1698,13 +1701,24 @@ export default function CarrierVetting({ settings }) {
                       </span>
                     )}
                     {!marked && finalVerdict?.verdict !== 'REJECT' && finalVerdict?.verdict !== 'HOLD' && (
-                      <button
-                        style={s.btn('green', marking)}
-                        disabled={marking}
-                        onClick={markAsUsed}
-                      >
-                        {marking ? 'Saving…' : 'Mark as Used'}
-                      </button>
+                      <>
+                        <label style={{ fontSize: 12, fontWeight: 600, color: '#374151' }}>
+                          Delivery date
+                          <input
+                            type="date"
+                            value={deliveryDate}
+                            onChange={e => setDeliveryDate(e.target.value)}
+                            style={{ marginLeft: 8, padding: '4px 8px', border: '1.5px solid #cbd5e1', borderRadius: 6, fontSize: 12 }}
+                          />
+                        </label>
+                        <button
+                          style={s.btn('green', marking)}
+                          disabled={marking}
+                          onClick={markAsUsed}
+                        >
+                          {marking ? 'Saving…' : 'Mark as Used'}
+                        </button>
+                      </>
                     )}
                     {marked && (
                       <span style={{ fontSize: 13, color: '#166534', fontWeight: 600 }}>

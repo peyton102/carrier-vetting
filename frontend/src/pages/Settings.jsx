@@ -210,11 +210,23 @@ export default function Settings({ settings, onSave }) {
         {/* ── Safety Ratings ── */}
         <div style={s.card}>
           <div style={s.cardHead}>Safety Rating Blocks</div>
-          <p style={{ fontSize: 12, color: '#475569', marginTop: 0, marginBottom: 0 }}>
-            <strong>Conditional</strong> and <strong>Unsatisfactory</strong> ratings are always hard-rejected — no override allowed.
-            This is hardcoded and cannot be changed per FMCSA guidance and standard brokerage liability practice.
+          <p style={{ fontSize: 12, color: '#475569', marginTop: 0, marginBottom: 16 }}>
+            Unsatisfactory ratings are always rejected.
             Unrated carriers are never blocked solely for being unrated.
           </p>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '14px 20px' }}>
+            <div>
+              <label style={s.label}>Conditional Rating Action</label>
+              <select
+                value={form.safetyRatingConditionalAction ?? 'reject'}
+                onChange={e => set('safetyRatingConditionalAction', e.target.value)}
+                style={s.select}
+              >
+                <option value="reject">Reject (automatic disqualification)</option>
+                <option value="hold">Hold for manager review</option>
+              </select>
+            </div>
+          </div>
         </div>
 
         {/* ── OOS Rate ── */}

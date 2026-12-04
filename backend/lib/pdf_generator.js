@@ -330,6 +330,10 @@ export function generateVettingPDF(opts) {
       }
     }
 
+    // When BASICs are SMS estimates, cap displayed action at HOLD (never show REJECT)
+    const basicActionLabel = (action) =>
+      (d.smsIsEstimated && action === 'reject') ? 'HOLD' : (action === 'reject' ? 'REJECT' : 'HOLD');
+
     // Helper: render BASIC row with "SaferWatch not connected" when SW absent and no data
     const swNcBasic = (label, val, threshold, srcLabel, zeroNote) => {
       if (d.swNotConnected && (val == null || val === '')) {
@@ -343,36 +347,36 @@ export function generateVettingPDF(opts) {
 
     const bs = d._basicSufficiency || {};
     swNcBasic(
-      `Unsafe Driving BASIC (${cfg.basicUnsafeDrivingAction === 'reject' ? 'REJECT' : 'HOLD'} at or above ${cfg.basicUnsafeDrivingThreshold}%)`,
+      `Unsafe Driving BASIC (${basicActionLabel(cfg.basicUnsafeDrivingAction)} at or above ${cfg.basicUnsafeDrivingThreshold}%)`,
       d.unsafeDrivingBasic, cfg.basicUnsafeDrivingThreshold, src('unsafeDrivingBasic'),
       bs.unsafeDriving === 'ok' && parseFloat(d.unsafeDrivingBasic) === 0 ? '0.00% (no FMCSA percentile assigned)' : null);
     autoFilledNote(doc, L, W, d, 'unsafeDrivingBasic');
     swNcBasic(
-      `Crash Indicator BASIC (${cfg.basicCrashIndicatorAction === 'reject' ? 'REJECT' : 'HOLD'} at or above ${cfg.basicCrashIndicatorThreshold}%)`,
+      `Crash Indicator BASIC (${basicActionLabel(cfg.basicCrashIndicatorAction)} at or above ${cfg.basicCrashIndicatorThreshold}%)`,
       d.crashIndicatorBasic, cfg.basicCrashIndicatorThreshold, src('crashIndicatorBasic'));
     swNcBasic(
-      `Hours of Service BASIC (${cfg.basicHosAction === 'reject' ? 'REJECT' : 'HOLD'} at or above ${cfg.basicHosThreshold}%)`,
+      `Hours of Service BASIC (${basicActionLabel(cfg.basicHosAction)} at or above ${cfg.basicHosThreshold}%)`,
       d.hosBasic, cfg.basicHosThreshold, src('hosBasic'),
       bs.hos === 'ok' && parseFloat(d.hosBasic) === 0 ? '0.00% (no FMCSA percentile assigned)' : null);
     autoFilledNote(doc, L, W, d, 'hosBasic');
     swNcBasic(
-      `Vehicle Maintenance BASIC (${cfg.basicVehicleMaintenanceAction === 'reject' ? 'REJECT' : 'HOLD'} at or above ${cfg.basicVehicleMaintenanceThreshold}%)`,
+      `Vehicle Maintenance BASIC (${basicActionLabel(cfg.basicVehicleMaintenanceAction)} at or above ${cfg.basicVehicleMaintenanceThreshold}%)`,
       d.vehicleMaintenanceBasic, cfg.basicVehicleMaintenanceThreshold, src('vehicleMaintenanceBasic'),
       bs.vehicleMaintenance === 'ok' && parseFloat(d.vehicleMaintenanceBasic) === 0 ? '0.00% (no FMCSA percentile assigned)' : null);
     autoFilledNote(doc, L, W, d, 'vehicleMaintenanceBasic');
     swNcBasic(
-      `Vehicle Driver-Observed BASIC (${cfg.basicVehicleDriverObservedAction === 'reject' ? 'REJECT' : 'HOLD'} at or above ${cfg.basicVehicleDriverObservedThreshold}%)`,
+      `Vehicle Driver-Observed BASIC (${basicActionLabel(cfg.basicVehicleDriverObservedAction)} at or above ${cfg.basicVehicleDriverObservedThreshold}%)`,
       d.vehicleDriverObservedBasic, cfg.basicVehicleDriverObservedThreshold, src('vehicleDriverObservedBasic'));
     const dfInfoOnly = Array.isArray(d.smsInformationalBasics) && d.smsInformationalBasics.includes('driverFitness');
     swNcBasic(
       dfInfoOnly
         ? 'Driver Fitness BASIC (Estimated, informational only, not used in verdict)'
-        : `Driver Fitness BASIC (${cfg.basicDriverFitnessAction === 'reject' ? 'REJECT' : 'HOLD'} at or above ${cfg.basicDriverFitnessThreshold}%)`,
+        : `Driver Fitness BASIC (${basicActionLabel(cfg.basicDriverFitnessAction)} at or above ${cfg.basicDriverFitnessThreshold}%)`,
       d.driverFitnessBasic, cfg.basicDriverFitnessThreshold, src('driverFitnessBasic'),
       bs.driverFitness === 'ok' && parseFloat(d.driverFitnessBasic) === 0 ? '0.00% (no FMCSA percentile assigned)' : null);
     autoFilledNote(doc, L, W, d, 'driverFitnessBasic');
     swNcBasic(
-      `Hazardous Materials BASIC (${cfg.basicHazmatAction === 'reject' ? 'REJECT' : 'HOLD'} at or above ${cfg.basicHazmatThreshold}%)`,
+      `Hazardous Materials BASIC (${basicActionLabel(cfg.basicHazmatAction)} at or above ${cfg.basicHazmatThreshold}%)`,
       d.hazmatBasic, cfg.basicHazmatThreshold, src('hazmatBasic'));
 
     doc.moveDown(0.4);
@@ -524,9 +528,12 @@ export function generateVettingPDF(opts) {
     const natAvgDriverRaw = parseFloat(d.nationalAvgDriverOos);
     const natAvgTruck  = isNaN(natAvgTruckRaw)  ? null : natAvgTruckRaw;
     const natAvgDriver = isNaN(natAvgDriverRaw) ? null : natAvgDriverRaw;
-    const mult         = parseFloat(cfg.oosRateMultiplier)  || 2;
-    const MAX_TRUCK    = parseFloat(cfg.oosMaxTruck)        || DEFAULT_SETTINGS.oosMaxTruck;
-    const hardDriver   = parseFloat(cfg.oosHardBlockDriver) || 7;
+    const _rawMult2    = parseFloat(cfg.oosRateMultiplier);
+    const _rawMaxT2    = parseFloat(cfg.oosMaxTruck);
+    const _rawHardD2   = parseFloat(cfg.oosHardBlockDriver);
+    const mult         = isNaN(_rawMult2) ? 2 : _rawMult2;
+    const MAX_TRUCK    = isNaN(_rawMaxT2) ? DEFAULT_SETTINGS.oosMaxTruck : _rawMaxT2;
+    const hardDriver   = isNaN(_rawHardD2) ? 7 : _rawHardD2;
 
     const truckParts = [];
     if (natAvgTruck != null) {
@@ -628,7 +635,10 @@ export function generateVettingPDF(opts) {
          );
       doc.y = warnY + 30;
 
-      dataRow(doc, L, W, 'Override Manager',   override.managerName);
+      const managerDisplay = override.overrideUserEmail
+        ? `${override.managerName} (${override.overrideUserEmail})`
+        : override.managerName;
+      dataRow(doc, L, W, 'Override Manager',   managerDisplay);
       dataRow(doc, L, W, 'Override Reason',    override.reason);
       dataRow(doc, L, W, 'Override Timestamp', tsStr);
 
@@ -740,7 +750,7 @@ function _twoColRow(doc, L, W, labelFont, labelColor, labelText,
 }
 
 function dataRow(doc, L, W, label, value, source) {
-  const isBlank  = value == null || value === '';
+  const isBlank  = value == null || value === '' || value === 0;
   const base     = isBlank ? 'Not reviewed (no data)' : String(value);
   const display  = !isBlank && source ? `${base} (${source})` : base;
   _twoColRow(doc, L, W,

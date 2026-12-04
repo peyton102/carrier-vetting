@@ -234,8 +234,10 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
   const notes  = [];
 
   // ── Source availability notes ─────────────────────────────────────────────
-  if (d.swNotConnected) {
+  if (d.swNotConnected && !d.smsIsEstimated) {
     notes.push('SaferWatch not connected — BASIC scores, cargo insurance, and drug/alcohol data were not reviewed');
+  } else if (d.swNotConnected && d.smsIsEstimated) {
+    notes.push('SaferWatch not connected — cargo insurance not reviewed');
   }
   const srcErr = d.sourceErrors ?? {};
   if (srcErr.safer) {
@@ -251,11 +253,15 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
   if (d.authorityReinstatementNote) {
     notes.push(d.authorityReinstatementNote);
   }
+  if (d.insuranceHistoryNotReviewed) {
+    notes.push('Insurance history not reviewed — FMCSA was slow to respond; insurer changes and lapse checks skipped');
+  }
 
   // ── Pre-flight: inspection volume + BASIC data availability ─────────────────
   const inspCount = parseInt(d.inspections24mo, 10);
   const inspKnown = !isNaN(inspCount);
-  const volMin    = parseInt(cfg.inspectionVolumeMin, 10) || 3;
+  const _volMinRaw = parseInt(cfg.inspectionVolumeMin, 10);
+  const volMin     = isNaN(_volMinRaw) ? 3 : _volMinRaw;
   const lowVolume = inspKnown && inspCount < volMin;
 
   // "No-Percentile" check: all 7 remaining BASIC fields blank → percentiles unavailable
@@ -470,13 +476,16 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
   }
 
   // OOS rate classification — uses classifyOos() so rule and cert label always use the same >= comparison
-  const maxTruck        = parseFloat(cfg.oosMaxTruck)        || DEFAULT_SETTINGS.oosMaxTruck;
-  const hardBlockDriver = parseFloat(cfg.oosHardBlockDriver) || 7;
+  const _rawMaxTruck     = parseFloat(cfg.oosMaxTruck);
+  const _rawHardBlockDrv = parseFloat(cfg.oosHardBlockDriver);
+  const maxTruck        = isNaN(_rawMaxTruck)     ? DEFAULT_SETTINGS.oosMaxTruck : _rawMaxTruck;
+  const hardBlockDriver = isNaN(_rawHardBlockDrv) ? 7 : _rawHardBlockDrv;
   const _rawAvgTruck  = parseFloat(d.nationalAvgTruckOos);
   const _rawAvgDriver = parseFloat(d.nationalAvgDriverOos);
   const avgTruck  = isNaN(_rawAvgTruck)  ? null : _rawAvgTruck;
   const avgDriver = isNaN(_rawAvgDriver) ? null : _rawAvgDriver;
-  const mult      = parseFloat(cfg.oosRateMultiplier)  || 2;
+  const _rawMult  = parseFloat(cfg.oosRateMultiplier);
+  const mult      = isNaN(_rawMult) ? 2 : _rawMult;
   const truckOos  = parseFloat(d.truckOosPct);
   const driverOos = parseFloat(d.driverOosPct);
 

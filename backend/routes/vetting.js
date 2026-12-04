@@ -218,7 +218,7 @@ router.post('/pdf', requireActive, async (req, res, next) => {
       warnings:     row.warnings ?? [],
       notes:        carrierData._notes ?? [],
       authorityDays,
-      override:     applyOverride ? override : null,
+      override:     applyOverride ? { ...override, overrideUserEmail: req.auth.email } : null,
       generatedAt,
       recordId:     row.id,
       settings:     cfg,
@@ -281,6 +281,7 @@ router.post('/pdf', requireActive, async (req, res, next) => {
         record_id:         recordId,
         tenant_id:         orgId,
         manager:           override.managerName.trim(),
+        override_user_email: req.auth.email,
         reason:            override.reason.trim(),
         resulting_verdict: 'APPROVED WITH OVERRIDE',
       });
@@ -444,7 +445,7 @@ router.get('/logs/:id/pdf', async (req, res, next) => {
     // Read override from vetting_overrides (new arch); fall back to legacy columns
     const { data: ovRows } = await supabase
       .from('vetting_overrides')
-      .select('manager,reason,resulting_verdict,override_at')
+      .select('manager,reason,resulting_verdict,override_at,override_user_email')
       .eq('record_id', row.id)
       .eq('tenant_id', orgId)
       .order('override_at', { ascending: false })
@@ -455,7 +456,7 @@ router.get('/logs/:id/pdf', async (req, res, next) => {
       ?? (row.override_manager ? 'APPROVED WITH OVERRIDE' : row.verdict);
 
     const override = ovRow
-      ? { managerName: ovRow.manager, reason: ovRow.reason }
+      ? { managerName: ovRow.manager, reason: ovRow.reason, overrideUserEmail: ovRow.override_user_email }
       : (row.override_manager && row.override_reason)
         ? { managerName: row.override_manager, reason: row.override_reason }
         : null;

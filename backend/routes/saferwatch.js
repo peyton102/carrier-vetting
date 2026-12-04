@@ -39,7 +39,7 @@ export async function resolveSwKeys(tenantSlug) {
         source: 'tenant',
       };
     }
-  } catch (_) { /* fall through */ }
+  } catch (err) { console.warn('[SW] tenant key lookup failed:', err.message); }
 
   if (envTenants.includes(tenantSlug) &&
       process.env.SAFERWATCH_SERVICE_KEY && process.env.SAFERWATCH_CUSTOMER_KEY) {
