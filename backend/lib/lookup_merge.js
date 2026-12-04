@@ -445,7 +445,12 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
   // ── Insurance history (Socrata — per-DOT timeline) ───────────────────────
   if (insurance?.history && !insurance.history.historyNotReviewed) {
     const h = insurance.history;
-    if (h.currentInsurer)         setScalar('currentInsurer',         h.currentInsurer,         'insurance', 'FMCSA Socrata');
+    if (h.currentInsurer) {
+      setScalar('currentInsurer',         h.currentInsurer,         'insurance', 'FMCSA Socrata');
+    } else if (h.noSocrataRows && sw?.bipdInsurerName) {
+      // Socrata has no data for this carrier — fall back to SaferWatch's PolicyList
+      setScalar('currentInsurer', sw.bipdInsurerName, 'sw', 'SaferWatch');
+    }
     if (h.currentPolicyNo)        setScalar('currentPolicyNo',       h.currentPolicyNo,        'insurance', 'FMCSA Socrata');
     if (h.currentPolicyStartDate) setScalar('currentPolicyStartDate', h.currentPolicyStartDate, 'insurance', 'FMCSA Socrata');
     if (h.insurerChanges12mo != null) setScalar('insurerChanges12mo', h.insurerChanges12mo,    'insurance', 'FMCSA Socrata');
@@ -455,6 +460,7 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
     }
     serverFields.insuranceHistoryNotReviewed = false;
     serverFields.insuranceHistoryIncomplete = !!(h.historyIncomplete);
+    serverFields.insuranceNoSocrataRows = !!(h.noSocrataRows);
   } else {
     serverFields.insuranceHistoryNotReviewed = !!(insurance?.historyNotReviewed ?? true);
   }
@@ -623,7 +629,8 @@ export function applyToSubmission(savedLookup, browserBody) {
                    'driverInspections24mo','_basicSufficiency',
                    'insuranceHistoryNotReviewed','insuranceHistoryIncomplete','sourceErrors','lookupSourceFailures',
                    'nationalAvgOosCached','swNotConnected','authorityReinstatementNote',
-                   'smsIsEstimated','smsDatasetAsOf','smsInformationalBasics']) {
+                   'smsIsEstimated','smsDatasetAsOf','smsInformationalBasics',
+                   'insuranceNoSocrataRows']) {
     if (serverFields[f] !== undefined) data[f] = serverFields[f];
   }
 

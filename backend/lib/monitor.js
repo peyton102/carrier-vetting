@@ -237,6 +237,19 @@ async function fetchSaferWatchSnapshot(dot, swKeys) {
   const cargo    = extractCargo(certData);
   const pending  = extractPendingCancellation(certData);
 
+  // Extract BIPD insurer name from SW's PolicyList (fallback when Socrata has no rows)
+  const bipdInsurerName = (() => {
+    const list = insurance?.PolicyList;
+    if (!list) return null;
+    const items = Array.isArray(list.PolicyItem) ? list.PolicyItem : (list.PolicyItem ? [list.PolicyItem] : []);
+    for (const item of items) {
+      if (str(item.insuranceType).toUpperCase() === 'BIPD') {
+        return str(item.companyName).trim() || null;
+      }
+    }
+    return items.length === 1 ? str(items[0].companyName).trim() || null : null;
+  })();
+
   return {
     unsafeDrivingBasic:              str(safety.unsafeDrvPCT),
     hosBasic:                        str(safety.hosPCT),
@@ -254,6 +267,7 @@ async function fetchSaferWatchSnapshot(dot, swKeys) {
     pendingInsuranceCancellation:    pending.pending,
     insuranceCancellationDate:       pending.cancellationDate,
     insuranceDataAsOf:               new Date().toISOString(),
+    bipdInsurerName,
   };
 }
 
@@ -1009,8 +1023,9 @@ export async function runPostRefreshChecks(supabase) {
 
   // Fetch current insurer from Socrata insurance history (same source as the certificate).
   // Batched 5 at a time with 500ms delay to stay within Socrata rate limits.
-  const insurerMap = {};    // dot → insurer name string
-  const insurerErrors = {}; // dot → error reason
+  const insurerMap = {};           // dot → insurer name string
+  const insurerErrors = {};        // dot → error reason
+  const noSocrataRowsSet = new Set();  // DOTs where Socrata has zero rows
   for (let i = 0; i < uniqueDots.length; i += 5) {
     const batch = uniqueDots.slice(i, i + 5);
     const results = await Promise.allSettled(
@@ -1024,6 +1039,7 @@ export async function runPostRefreshChecks(supabase) {
           insurerErrors[dot] = h.reason || 'history not reviewed';
         } else {
           insurerMap[dot] = h.currentInsurer || 'NONE ON FILE';
+          if (h.noSocrataRows) noSocrataRowsSet.add(dot);
         }
       } else {
         insurerErrors[batch[j]] = r.reason?.message || 'unknown error';
@@ -1046,6 +1062,7 @@ export async function runPostRefreshChecks(supabase) {
 
   let alertCount = 0;
   const now = new Date().toISOString();
+  const swInsurerCache = new Map();  // dot → SW BIPD insurer name (cached to avoid duplicate calls)
 
   for (const item of items) {
     const dot = item.dot_number;
@@ -1059,13 +1076,37 @@ export async function runPostRefreshChecks(supabase) {
       continue;
     }
 
-    // Cross-check: Socrata says no active policy but QCMobile shows liability on file.
-    // This happens when the policy predates Socrata's data or the datasets are out of sync.
-    // Treat as a conflict — keep the stored insurer value, don't alert, don't overwrite.
+    // Handle DOTs where Socrata has no rows at all but QCMobile shows liability on file.
+    // For SW tenants: fall back to SaferWatch's BIPD insurer name. Baseline and track it.
+    // For non-SW tenants: log cleanly and skip insurer tracking (track liability amount only).
     const qcLiability = snap.fmcsaLiabilityOnFile ?? null;
-    if (curInsurerName === 'NONE ON FILE' && qcLiability != null && qcLiability > 0) {
-      console.log(`[POST-REFRESH] DOT ${dot}: Socrata shows no active policy but QCMobile shows $${Number(qcLiability).toLocaleString()} on file — conflict, insurer skipped`);
-      curInsurerName = null;  // skip insurer tracking for this DOT
+    if (noSocrataRowsSet.has(dot) && curInsurerName === 'NONE ON FILE') {
+      // Try SW fallback — fetch on demand, cached per DOT
+      if (!swInsurerCache.has(dot)) {
+        try {
+          const swKeys = await resolveSwKeys(item.tenant_id, supabase);
+          if (swKeys.serviceKey && swKeys.customerKey) {
+            const swSnap = await fetchSaferWatchSnapshot(dot, swKeys);
+            swInsurerCache.set(dot, swSnap?.bipdInsurerName || null);
+          } else {
+            swInsurerCache.set(dot, null); // no SW keys
+          }
+        } catch (e) {
+          console.log(`[POST-REFRESH] DOT ${dot}: SW fallback failed (${e.message})`);
+          swInsurerCache.set(dot, null);
+        }
+      }
+      const swInsurer = swInsurerCache.get(dot);
+      if (swInsurer) {
+        curInsurerName = `${swInsurer} (SW)`;
+        console.log(`[POST-REFRESH] DOT ${dot}: Socrata has no rows, using SW insurer: ${curInsurerName}`);
+      } else if (qcLiability != null && qcLiability > 0) {
+        console.log(`[POST-REFRESH] DOT ${dot}: insurer name unavailable, tracking liability amount only ($${Number(qcLiability).toLocaleString()} on file per FMCSA)`);
+        curInsurerName = null; // skip insurer tracking, liability still tracked below
+      } else {
+        // Socrata has no rows AND QCMobile shows $0 or null — genuine no-coverage
+        curInsurerName = 'NONE ON FILE';
+      }
     }
 
     // If insurer lookup failed, skip insurer tracking for this DOT but still check authority/liability

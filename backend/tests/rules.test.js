@@ -1805,7 +1805,7 @@ export async function runAll() {
   // `insurerName` = string returned by Socrata insurance history as the current insurer
   //                 (null = no active policy, undefined = timeout/error).
   // Returns { supa, updates, inserts, alerts } to inspect what was written.
-  function makePostRefreshMocks({ watchedRows = [], fmcsaSnap = null, insurerName, socrataError = false }) {
+  function makePostRefreshMocks({ watchedRows = [], fmcsaSnap = null, insurerName, socrataError = false, swBipdInsurer = null }) {
     const updates = [];   // { table, id, data }
     const inserts = [];   // { table, data }
     const supa = {
@@ -1824,6 +1824,7 @@ export async function runAll() {
                 };
                 if (table === 'tenants') return { single() { return Promise.resolve({ data: { email: 'test@example.com' }, error: null }); } };
                 if (table === 'tenant_settings') return { maybeSingle() { return Promise.resolve({ data: null, error: null }); } };
+                if (table === 'tenant_credentials') return { single() { return Promise.resolve({ data: null, error: null }); } };
                 return Promise.resolve({ data: [], error: null });
               },
             };
@@ -1843,6 +1844,13 @@ export async function runAll() {
     // Set FMCSA_WEBKEY so runPostRefreshChecks doesn't bail early
     const origWebKey = process.env.FMCSA_WEBKEY;
     process.env.FMCSA_WEBKEY = 'test-key';
+    // Set SW keys for insurer fallback tests
+    const origSwService = process.env.SAFERWATCH_SERVICE_KEY;
+    const origSwCustomer = process.env.SAFERWATCH_CUSTOMER_KEY;
+    if (swBipdInsurer) {
+      process.env.SAFERWATCH_SERVICE_KEY = 'test-sw-service';
+      process.env.SAFERWATCH_CUSTOMER_KEY = 'test-sw-customer';
+    }
 
     // Mock fetch: FMCSA QCMobile + Socrata insurance history
     const origFetch = globalThis.fetch;
@@ -1866,10 +1874,21 @@ export async function runAll() {
           : [];
         return Promise.resolve({ ok: true, json: () => Promise.resolve(rows) });
       }
+      // SaferWatch XML (for SW insurer fallback when Socrata has no rows)
+      if (u.includes('saferwatch.com')) {
+        if (!swBipdInsurer) return Promise.reject(new Error('SW not configured'));
+        const xml = `<CarrierService32.CarrierLookup><ResponseDO><status>APPROVED</status><action>OK</action></ResponseDO><CarrierDetails><Identity><legalName>Test</legalName></Identity><Safety></Safety><Inspection></Inspection><Operation></Operation><Equipment></Equipment><FMCSAInsurance><PolicyList><PolicyItem><insuranceType>BIPD</insuranceType><companyName>${swBipdInsurer}</companyName></PolicyItem></PolicyList></FMCSAInsurance></CarrierDetails></CarrierService32.CarrierLookup>`;
+        return Promise.resolve({ ok: true, text: () => Promise.resolve(xml) });
+      }
       return origFetch(url);
     };
 
-    return { supa, updates, inserts, restoreFetch: () => { globalThis.fetch = origFetch; if (origWebKey === undefined) delete process.env.FMCSA_WEBKEY; else process.env.FMCSA_WEBKEY = origWebKey; } };
+    return { supa, updates, inserts, restoreFetch: () => {
+      globalThis.fetch = origFetch;
+      if (origWebKey === undefined) delete process.env.FMCSA_WEBKEY; else process.env.FMCSA_WEBKEY = origWebKey;
+      if (origSwService === undefined) delete process.env.SAFERWATCH_SERVICE_KEY; else process.env.SAFERWATCH_SERVICE_KEY = origSwService;
+      if (origSwCustomer === undefined) delete process.env.SAFERWATCH_CUSTOMER_KEY; else process.env.SAFERWATCH_CUSTOMER_KEY = origSwCustomer;
+    } };
   }
 
   // A minimal FMCSA carrier object for the QCMobile snapshot
@@ -1975,32 +1994,35 @@ export async function runAll() {
     assert(alertInserts.length === 0, `expected 0 alerts on baseline, got ${alertInserts.length}`);
   }));
 
-  // PR-6. Old policy invisible to Socrata but QCMobile shows liability → conflict, insurer skipped
-  results.push(await t('POST-REFRESH: Socrata NONE ON FILE + QCMobile $750K → conflict, no alert', async () => {
+  // PR-6. No Socrata rows + SW tenant → SW insurer fallback, tracked with "(SW)" label
+  results.push(await t('POST-REFRESH: noSocrataRows + SW tenant → SW insurer fallback, insurer change alert', async () => {
     const row = { id: 'w6', tenant_id: 'test-brokerage', dot_number: '1887601', carrier_name: 'Old Policy Carrier',
       last_insurer: 'Great West Casualty', last_authority_status: 'A/NONE/Y', last_fmcsa_liability: 750000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
-    // Socrata returns 0 filings (old policy), but QCMobile shows $750K on file
+    // Socrata returns 0 filings, QCMobile shows $750K, SW has insurer name
     const { supa, updates, inserts, restoreFetch } = makePostRefreshMocks({
-      watchedRows: [row], fmcsaSnap: { ...FMCSA_CARRIER, bipdInsuranceOnFile: 750 }, insurerName: null,
+      watchedRows: [row], fmcsaSnap: { ...FMCSA_CARRIER, bipdInsuranceOnFile: 750 },
+      insurerName: null, swBipdInsurer: 'NATIONAL INDEMNITY COMPANY',
     });
     try {
       await runPostRefreshChecks(supa);
     } finally { restoreFetch(); }
-    // No alert — sources conflict
-    const alertInserts = inserts.filter(i => i.table === 'monitoring_alerts');
-    assert(alertInserts.length === 0, `expected 0 alerts on conflict, got ${alertInserts.length}`);
-    // last_insurer must NOT be overwritten (insurer skipped due to conflict)
     const upd = updates.find(u => u.id === 'w6');
-    assert(upd, 'row should still be updated (authority/liability)');
-    assert(!('last_insurer' in upd.data), `last_insurer should not be in update on conflict: ${JSON.stringify(upd.data)}`);
+    assert(upd, 'row should be updated');
+    // SW insurer name saved with (SW) label
+    assert(upd.data.last_insurer === 'NATIONAL INDEMNITY COMPANY (SW)',
+      `last_insurer should be SW fallback, got: ${upd.data.last_insurer}`);
+    // Insurer changed from stored value → alert expected
+    const alertInserts = inserts.filter(i => i.table === 'monitoring_alerts');
+    assert(alertInserts.length === 1, `expected 1 alert for insurer change, got ${alertInserts.length}`);
   }));
 
-  // PR-7. Same conflict on baseline: QCMobile shows $, Socrata empty → baseline saves but insurer skipped
-  results.push(await t('POST-REFRESH: baseline + Socrata/QCMobile conflict → baseline saved, insurer skipped', async () => {
+  // PR-7. No Socrata rows + SW tenant, baseline → SW insurer baselined
+  results.push(await t('POST-REFRESH: baseline + noSocrataRows + SW → SW insurer baselined', async () => {
     const row = { id: 'w7', tenant_id: 'test-brokerage', dot_number: '1887601', carrier_name: 'Old Policy Carrier',
       last_insurer: null, last_authority_status: null, last_fmcsa_liability: null, baseline_saved_at: null, is_active: true };
     const { supa, updates, inserts, restoreFetch } = makePostRefreshMocks({
-      watchedRows: [row], fmcsaSnap: { ...FMCSA_CARRIER, bipdInsuranceOnFile: 750 }, insurerName: null,
+      watchedRows: [row], fmcsaSnap: { ...FMCSA_CARRIER, bipdInsuranceOnFile: 750 },
+      insurerName: null, swBipdInsurer: 'NATIONAL INDEMNITY COMPANY',
     });
     try {
       await runPostRefreshChecks(supa);
@@ -2008,11 +2030,36 @@ export async function runAll() {
     const upd = updates.find(u => u.id === 'w7');
     assert(upd, 'row must be updated');
     assert(upd.data.baseline_saved_at, 'baseline_saved_at must be set');
-    // Insurer NOT written — conflict means we don't know who the insurer is
-    assert(!('last_insurer' in upd.data), `last_insurer should not be in update on conflict: ${JSON.stringify(upd.data)}`);
+    // SW insurer baselined with (SW) label
+    assert(upd.data.last_insurer === 'NATIONAL INDEMNITY COMPANY (SW)',
+      `last_insurer should be SW fallback, got: ${upd.data.last_insurer}`);
     // Authority and liability still saved
     assert(upd.data.last_authority_status, 'authority should still be saved');
     assert(upd.data.last_fmcsa_liability === 750000, `liability should be 750000, got ${upd.data.last_fmcsa_liability}`);
+    // No alert on baseline
+    const alertInserts = inserts.filter(i => i.table === 'monitoring_alerts');
+    assert(alertInserts.length === 0, `expected 0 alerts on baseline, got ${alertInserts.length}`);
+  }));
+
+  // PR-8. No Socrata rows + no SW → insurer skipped, liability still tracked
+  results.push(await t('POST-REFRESH: noSocrataRows + no SW → insurer skipped, liability tracked', async () => {
+    const row = { id: 'w8', tenant_id: 'test-brokerage', dot_number: '1887601', carrier_name: 'Old Policy Carrier',
+      last_insurer: 'Previous Insurer', last_authority_status: 'A/NONE/Y', last_fmcsa_liability: 750000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
+    // No SW keys → swBipdInsurer not set (defaults to null)
+    const { supa, updates, inserts, restoreFetch } = makePostRefreshMocks({
+      watchedRows: [row], fmcsaSnap: { ...FMCSA_CARRIER, bipdInsuranceOnFile: 750 },
+      insurerName: null,
+    });
+    try {
+      await runPostRefreshChecks(supa);
+    } finally { restoreFetch(); }
+    const upd = updates.find(u => u.id === 'w8');
+    assert(upd, 'row should still be updated (authority/liability)');
+    // Insurer skipped — not in update
+    assert(!('last_insurer' in upd.data), `last_insurer should not be in update when no SW: ${JSON.stringify(upd.data)}`);
+    // No insurer-change alert (we can't track what we don't know)
+    const alertInserts = inserts.filter(i => i.table === 'monitoring_alerts');
+    assert(alertInserts.length === 0, `expected 0 alerts when insurer unavailable, got ${alertInserts.length}`);
   }));
 
   // ── Ghost-carrier: missing inspection data must never REJECT ──────────────

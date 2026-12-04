@@ -44,7 +44,7 @@
       "crashTotal": 0,
       "dbaName": null,
       "dotNumber": 1887601,
-      "driverInsp": 6,
+      "driverInsp": 5,
       "driverOosInsp": 0,
       "driverOosRate": 0,
       "driverOosRateNationalAverage": "5.51",
@@ -83,5 +83,5 @@
       "vehicleOosRateNationalAverage": "20.72"
     }
   },
-  "retrievalDate": "2026-11-27T02:21:08.113+0000"
+  "retrievalDate": "2026-12-04T16:08:43.579+0000"
 }

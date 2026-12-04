@@ -151,7 +151,11 @@ export async function fetchInsuranceHistory(dot) {
       }
     }
 
-    console.log(`[TIMING][INSUR] Socrata insurance history (DOT ${dot}): ${ms(t)} — ${all.length} filings, ${distinctInsurers.size} distinct insurers (12mo)`);
+    // No rows in either Socrata dataset — carrier's filing is not in FMCSA open data.
+    // This is distinct from "data exists but no active policy" (currentInsurer null).
+    const noSocrataRows = activeRows.length === 0 && historyRows.length === 0;
+
+    console.log(`[TIMING][INSUR] Socrata insurance history (DOT ${dot}): ${ms(t)} — ${all.length} filings, ${distinctInsurers.size} distinct insurers (12mo)${noSocrataRows ? ' (no Socrata rows)' : ''}`);
 
     return {
       currentInsurer:         current?.company || null,
@@ -161,6 +165,7 @@ export async function fetchInsuranceHistory(dot) {
       timeline:               recent,
       policyStartedRecently,
       historyIncomplete:      historyFailed,
+      noSocrataRows,
     };
   } catch (e) {
     const isTimeout = e?.name === 'TimeoutError' || e?.name === 'AbortError';

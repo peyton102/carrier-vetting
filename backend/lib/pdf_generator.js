@@ -971,9 +971,18 @@ function insuranceHistorySection(doc, L, W, d, cfg) {
     let text = d.currentInsurer;
     if (d.currentPolicyNo) text += ` — Policy #${d.currentPolicyNo}`;
     if (d.currentPolicyStartDate) text += ` — Effective ${d.currentPolicyStartDate}`;
+    // Label source: "(SW)" when insurer came from SaferWatch fallback
+    const src = d._fieldSources?.currentInsurer === 'sw' ? ' (SW)' : ' (FMCSA)';
+    _twoColRow(doc, L, W,
+      'Helvetica-Bold', C.darkgray, `Current Insurer${src}:`,
+      'Helvetica', C.black, text);
+  } else if (d.insuranceNoSocrataRows) {
+    // Socrata has no filing data for this carrier but FMCSA shows liability on file
+    const liab = parseFloat(d.fmcsaLiabilityOnFile);
+    const liabText = liab > 0 ? `, $${Number(liab).toLocaleString()} liability on file per FMCSA` : '';
     _twoColRow(doc, L, W,
       'Helvetica-Bold', C.darkgray, 'Current Insurer (FMCSA):',
-      'Helvetica', C.black, text);
+      'Helvetica-Oblique', C.gray, `Not available (not in FMCSA open data)${liabText}`);
   } else {
     _twoColRow(doc, L, W,
       'Helvetica-Bold', C.darkgray, 'Current Insurer (FMCSA):',

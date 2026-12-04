@@ -205,6 +205,19 @@ function extractPendingCancellation(certData) {
   return { pending: false, cancellationDate: null };
 }
 
+// Extract BIPD insurer name from SW's FMCSAInsurance.PolicyList.PolicyItem
+function extractBipdInsurer(insurance) {
+  const list = insurance?.PolicyList;
+  if (!list) return null;
+  const items = Array.isArray(list.PolicyItem) ? list.PolicyItem : (list.PolicyItem ? [list.PolicyItem] : []);
+  for (const item of items) {
+    if ((str(item.insuranceType)).toUpperCase() === 'BIPD') {
+      return str(item.companyName).trim() || null;
+    }
+  }
+  return items.length === 1 ? str(items[0].companyName).trim() || null : null;
+}
+
 // ── Exported core lookup function (used by /api/lookup combined endpoint) ────
 // identifier: DOT number string (or MC number when lookupType='mc')
 // Returns the full SW payload (same shape as res.json() below), or throws.
@@ -328,6 +341,7 @@ export async function swLookup(identifier, lookupType, tenantSlug) {
     drugAlcoholSource,
     certStatus,
     bipdRequired: parseMoney(insurance.bipdRequired),
+    bipdInsurerName: extractBipdInsurer(insurance),
     riskAssessment: { overall: str(riskAssess.Overall), authority: str(riskAssess.Authority), insurance: str(riskAssess.Insurance), safety: str(riskAssess.Safety) },
     alerts: { unsafeDriving: str(safety.unsafeDrvAlert), hos: str(safety.hosAlert), vehicleMaintenance: str(safety.vehMaintAlert), controlledSubstances: str(safety.controlSubAlert), driverFitness: str(safety.drvFitAlert) },
     swInspectionsDate,

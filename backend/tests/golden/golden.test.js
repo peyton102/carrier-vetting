@@ -251,6 +251,15 @@ function parseSaferWatchXml(xmlText) {
     drugAlcoholViolation,
     drugAlcoholSource,
     bipdRequired:    parseMoney(insurance.bipdRequired),
+    bipdInsurerName: (() => {
+      const list = insurance?.PolicyList;
+      if (!list) return null;
+      const items = Array.isArray(list.PolicyItem) ? list.PolicyItem : (list.PolicyItem ? [list.PolicyItem] : []);
+      for (const item of items) {
+        if (str(item.insuranceType).toUpperCase() === 'BIPD') return str(item.companyName).trim() || null;
+      }
+      return items.length === 1 ? str(items[0].companyName).trim() || null : null;
+    })(),
     inspectVehUS:    isNaN(vehInspUS) ? null : vehInspUS,
     inspectDrvUS:    isNaN(drvInspUS) ? null : drvInspUS,
     basicDataSufficiency: {
@@ -562,7 +571,8 @@ async function runPipeline(dot, mode, fixtureDir) {
     for (const f of ['oosWinLabel','truckOosPctAlt','truckOosPctAltSrc','driverOosPctAlt','driverOosPctAltSrc',
                      'driverInspections24mo','_basicSufficiency',
                      'insuranceHistoryNotReviewed','insuranceHistoryIncomplete','sourceErrors','lookupSourceFailures',
-                     'nationalAvgOosCached','swNotConnected','authorityReinstatementNote']) {
+                     'nationalAvgOosCached','swNotConnected','authorityReinstatementNote',
+                     'insuranceNoSocrataRows']) {
       if (serverFields[f] !== undefined) browserData[f] = serverFields[f];
     }
     if (serverFields.swDrugAlcohol?.source) {
