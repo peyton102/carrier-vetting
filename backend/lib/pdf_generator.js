@@ -750,7 +750,7 @@ function _twoColRow(doc, L, W, labelFont, labelColor, labelText,
 }
 
 function dataRow(doc, L, W, label, value, source) {
-  const isBlank  = value == null || value === '' || value === 0;
+  const isBlank  = value == null || value === '';
   const base     = isBlank ? 'Not reviewed (no data)' : String(value);
   const display  = !isBlank && source ? `${base} (${source})` : base;
   _twoColRow(doc, L, W,
@@ -947,7 +947,8 @@ function fmcsaLiabilityRow(doc, L, W, d) {
   }
 
   const amt = parseFloat(onFile);
-  const req = parseFloat(d.fmcsaLiabilityRequired) || 0;
+  const _rawReq = parseFloat(d.fmcsaLiabilityRequired);
+  const req = isNaN(_rawReq) ? 0 : _rawReq;
   const shortfall = isReq === 'Y' && !isNaN(amt) && (amt === 0 || amt < req);
   // When cancelled but QCMobile still shows $ → note it's stale
   const staleNote = d.bipdCancelLapsed && !isNaN(amt) && amt > 0;
@@ -973,7 +974,8 @@ function insuranceHistorySection(doc, L, W, d, cfg) {
   }
 
   const churnThreshold = parseInt(cfg.insurerChurnThreshold, 10) || 3;
-  const changes = parseInt(d.insurerChanges12mo, 10) || 0;
+  const _rawChanges = parseInt(d.insurerChanges12mo, 10);
+  const changes = isNaN(_rawChanges) ? null : _rawChanges;
   const isChurn = changes >= churnThreshold;
   const timeline = Array.isArray(d.insuranceTimeline) ? d.insuranceTimeline : [];
 

@@ -49,8 +49,8 @@
   },
   "2640993": {
     "name": "GULLY TRANSPORT LLC",
-    "no-sw": { "verdict": "REJECT", "keyReasons": ["Liability insurance cancelled", "Driver OOS rate 7.1% exceeds the 7% hard limit", "Hours of Service BASIC 72%"] },
-    "sw":    { "verdict": "REJECT", "keyReasons": ["Auto liability $0 is below the federal minimum", "Driver OOS rate 7.1% exceeds the 7% hard limit", "Hours of Service BASIC 72%"] }
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["Liability insurance cancelled", "Driver OOS rate 7.1% exceeds the 7% hard limit", "Hours of Service BASIC 72%"], "pdfContains": ["Fatal: 0"] },
+    "sw":    { "verdict": "REJECT", "keyReasons": ["Auto liability $0 is below the federal minimum", "Driver OOS rate 7.1% exceeds the 7% hard limit", "Hours of Service BASIC 72%"], "pdfContains": ["$0", "Fatal: 0"] }
   },
   "2872911": {
     "name": "TSK SERVICES INC",

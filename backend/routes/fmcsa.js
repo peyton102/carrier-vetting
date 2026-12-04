@@ -107,7 +107,7 @@ function extractGrantDate(authorityJson) {
 
 function buildPayload(c, dot, docketJson, authorityGrantDate, saferData = {}, sourceErrors = {}) {
   const truckInsp = c.vehicleInsp    ?? null;
-  const truckOos  = c.vehicleOosInsp ?? 0;
+  const truckOos  = c.vehicleOosInsp ?? null;
   const {
     phone:        saferPhone        = '',
     crashes:      saferCrashes      = null,
@@ -435,8 +435,8 @@ export function parseSaferInspections(html) {
     return {
       vehicleInsp:    isNaN(vehicleInsp)    ? null : vehicleInsp,
       driverInsp:     isNaN(driverInsp)     ? null : driverInsp,
-      vehicleOosInsp: isNaN(vehicleOosInsp) ? 0 : vehicleOosInsp,
-      driverOosInsp:  isNaN(driverOosInsp)  ? 0 : driverOosInsp,
+      vehicleOosInsp: isNaN(vehicleOosInsp) ? null : vehicleOosInsp,
+      driverOosInsp:  isNaN(driverOosInsp)  ? null : driverOosInsp,
       vehicleOosPct:  isNaN(vehicleOosPct)  ? null : vehicleOosPct,
       driverOosPct:   isNaN(driverOosPct)   ? null : driverOosPct,
     };
