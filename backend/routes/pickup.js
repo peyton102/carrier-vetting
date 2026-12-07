@@ -6,12 +6,13 @@
 // All routes require auth (mounted under /api which has requireAuth).
 
 import express from 'express';
-import { randomUUID } from 'crypto';
+import { randomUUID, createHash } from 'crypto';
 import { createClient } from '@supabase/supabase-js';
 import { decodeVin } from '../lib/nhtsa.js';
 import { checkLineType } from '../lib/twilio_lookup.js';
 import { geocodeAddress } from '../lib/geocode.js';
 import { fetchSettings } from '../lib/settings.js';
+import { generatePickupRecordPDF } from '../lib/pickup_record_pdf.js';
 
 const router = express.Router();
 
@@ -267,6 +268,147 @@ router.post('/:id/expire', async (req, res, next) => {
     }
 
     res.json({ id: data.id, checkinStatus: data.checkin_status });
+  } catch (e) { next(e); }
+});
+
+const RECORD_BUCKET  = 'pickup-verification-photos';  // reuse same private bucket
+const RECORD_SIGNED_SECS = 3600;
+
+// ── POST /api/pickup/:id/finalize — generate immutable load record PDF ──────
+// Only allowed on passed/failed verifications that have no record_hash yet.
+router.post('/:id/finalize', async (req, res, next) => {
+  try {
+    const tenant = req.auth.tenant;
+    const supabase = getSupabase();
+
+    // Load verification
+    const { data: pv, error: pvErr } = await supabase
+      .from('pickup_verifications')
+      .select('*')
+      .eq('id', req.params.id)
+      .eq('tenant_slug', tenant)
+      .single();
+
+    if (pvErr || !pv) return res.status(404).json({ error: 'Verification not found' });
+
+    if (!['passed', 'failed'].includes(pv.checkin_status)) {
+      return res.status(400).json({ error: 'Verification must be passed or failed before generating a record' });
+    }
+    if (pv.record_hash) {
+      return res.status(409).json({ error: 'Record already generated — it is immutable' });
+    }
+
+    // Load photos, photo buffers, and attempts in parallel
+    const [photosResult, attemptsResult] = await Promise.all([
+      supabase
+        .from('pickup_verification_photos')
+        .select('id, photo_type, storage_path, uploaded_at')
+        .eq('verification_id', pv.id)
+        .order('uploaded_at', { ascending: true }),
+      supabase
+        .from('pickup_checkin_attempts')
+        .select('*')
+        .eq('verification_id', pv.id)
+        .order('attempted_at', { ascending: true }),
+    ]);
+
+    const photos = photosResult.data ?? [];
+    const attempts = attemptsResult.data ?? [];
+
+    // Download each photo from storage for embedding in the PDF
+    const photoBuffers = await Promise.all(
+      photos.map(async (p) => {
+        try {
+          const { data: blob, error: dlErr } = await supabase.storage
+            .from(PHOTO_BUCKET)
+            .download(p.storage_path);
+          if (dlErr || !blob) return Buffer.alloc(0);
+          return Buffer.from(await blob.arrayBuffer());
+        } catch {
+          return Buffer.alloc(0);
+        }
+      })
+    );
+
+    const generatedAt = new Date();
+    const pdfBuffer = await generatePickupRecordPDF({
+      verification: pv,
+      photos,
+      photoBuffers,
+      attempts,
+      recordId: pv.id,
+      generatedAt,
+    });
+
+    const pdfSha256 = createHash('sha256').update(pdfBuffer).digest('hex');
+
+    // Upload PDF to storage
+    const loadRef = (pv.load_ref || 'NOREF').replace(/\W/g, '');
+    const dateStr = generatedAt.toISOString().replace(/[-:]/g, '').replace('T', '_').slice(0, 15);
+    const storagePath = `${tenant}/${pv.id}/record_${loadRef}_${dateStr}.pdf`;
+
+    const { error: upErr } = await supabase.storage
+      .from(RECORD_BUCKET)
+      .upload(storagePath, pdfBuffer, { contentType: 'application/pdf', upsert: false });
+
+    if (upErr) throw upErr;
+
+    // Set record_hash + record_pdf_path (one-time write via immutability trigger)
+    const { error: dbErr } = await supabase
+      .from('pickup_verifications')
+      .update({ record_hash: pdfSha256, record_pdf_path: storagePath })
+      .eq('id', pv.id)
+      .eq('tenant_slug', tenant);
+
+    if (dbErr) throw dbErr;
+
+    res.json({
+      id: pv.id,
+      recordHash: pdfSha256,
+      recordPdfPath: storagePath,
+      generatedAt: generatedAt.toISOString(),
+    });
+  } catch (e) { next(e); }
+});
+
+// ── GET /api/pickup/:id/record — download the immutable record PDF ──────────
+router.get('/:id/record', async (req, res, next) => {
+  try {
+    const tenant = req.auth.tenant;
+    const supabase = getSupabase();
+
+    const { data: pv, error: pvErr } = await supabase
+      .from('pickup_verifications')
+      .select('id, record_hash, record_pdf_path, load_ref, tenant_slug')
+      .eq('id', req.params.id)
+      .eq('tenant_slug', tenant)
+      .single();
+
+    if (pvErr || !pv) return res.status(404).json({ error: 'Verification not found' });
+    if (!pv.record_pdf_path) return res.status(404).json({ error: 'No record generated yet' });
+
+    // Download from storage
+    const { data: blob, error: dlErr } = await supabase.storage
+      .from(RECORD_BUCKET)
+      .download(pv.record_pdf_path);
+
+    if (dlErr || !blob) return res.status(500).json({ error: 'Could not retrieve record file' });
+
+    const buf = Buffer.from(await blob.arrayBuffer());
+
+    // Integrity check
+    if (pv.record_hash) {
+      const computed = createHash('sha256').update(buf).digest('hex');
+      if (computed !== pv.record_hash) {
+        console.warn(`[PICKUP-RECORD] SHA-256 mismatch for ${pv.id}`);
+        return res.status(500).json({ error: 'Record integrity check failed — file may have been tampered with' });
+      }
+    }
+
+    const filename = `pickup_record_${(pv.load_ref || pv.id).replace(/\W/g, '_')}.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buf);
   } catch (e) { next(e); }
 });
 

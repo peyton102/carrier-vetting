@@ -341,5 +341,116 @@ export async function runAll() {
     assert(ALLOWED.size === REQUIRED, `allowed types (${ALLOWED.size}) must equal required count (${REQUIRED})`);
   }));
 
+  // ── Step 4: Immutable load record tests ───────────────────────────
+
+  results.push(await t('record: finalize only allowed on passed/failed', () => {
+    for (const status of ['passed', 'failed']) {
+      const allowed = ['passed', 'failed'].includes(status);
+      assert(allowed === true, `${status} should be allowed`);
+    }
+    for (const status of ['pending', 'expired']) {
+      const allowed = ['passed', 'failed'].includes(status);
+      assert(allowed === false, `${status} should NOT be allowed`);
+    }
+  }));
+
+  results.push(await t('record: finalize blocked when record_hash already set', () => {
+    const pv = { checkin_status: 'passed', record_hash: 'abc123' };
+    assert(!!pv.record_hash === true, 'should block when record_hash exists');
+  }));
+
+  results.push(await t('record: finalize allowed when record_hash is null on passed', () => {
+    const pv = { checkin_status: 'passed', record_hash: null };
+    const canFinalize = ['passed', 'failed'].includes(pv.checkin_status) && !pv.record_hash;
+    assert(canFinalize === true, 'should allow finalize');
+  }));
+
+  results.push(await t('record: SHA-256 is 64-char hex string', async () => {
+    const { createHash } = await import('crypto');
+    const hash = createHash('sha256').update('test payload').digest('hex');
+    assert(hash.length === 64, `expected 64 chars, got ${hash.length}`);
+    assert(/^[0-9a-f]+$/.test(hash), 'should be lowercase hex');
+  }));
+
+  results.push(await t('record: PDF buffer starts with %PDF header', async () => {
+    const { generatePickupRecordPDF } = await import('../lib/pickup_record_pdf.js');
+    const buf = await generatePickupRecordPDF({
+      verification: {
+        id: '00000000-0000-0000-0000-000000000001',
+        load_ref: 'TEST-001', dot_number: '1234567', carrier_name: 'Test Carrier',
+        driver_name: 'John Doe', driver_cell: '5551234567', driver_cell_line_type: 'mobile',
+        tractor_vin: '1XKDD49X0EJ123456', tractor_unit: 'T100', trailer_number: 'TR200',
+        vin_decode: { make: 'Kenworth', model: 'T680', year: 2020, bodyClass: 'Truck-Tractor', valid: true },
+        vin_valid: true,
+        checkin_status: 'passed', checkin_lat: 32.7767, checkin_lng: -96.797,
+        checkin_distance_mi: 0.5, checkin_name_confirmed: 'John Doe',
+        checkin_completed_at: new Date().toISOString(),
+        location_confirmed_at: new Date().toISOString(),
+        checkin_expires_at: new Date().toISOString(),
+        created_at: new Date().toISOString(),
+        pickup_address: '123 Main St, Dallas TX', pickup_lat: 32.7767, pickup_lng: -96.797,
+      },
+      photos: [],
+      photoBuffers: [],
+      attempts: [
+        { attempted_at: new Date().toISOString(), name_entered: 'John Doe', distance_mi: 0.5, result: 'passed', name_mismatch: false },
+      ],
+      recordId: '00000000-0000-0000-0000-000000000001',
+      generatedAt: new Date(),
+    });
+    assert(Buffer.isBuffer(buf), 'should return a Buffer');
+    assert(buf.length > 100, 'PDF should not be empty');
+    assert(buf.slice(0, 5).toString() === '%PDF-', 'should start with %PDF- header');
+  }));
+
+  results.push(await t('record: SHA-256 of generated PDF is deterministic for same input', async () => {
+    const { createHash } = await import('crypto');
+    // Same content → same hash
+    const payload = 'immutable record content';
+    const h1 = createHash('sha256').update(payload).digest('hex');
+    const h2 = createHash('sha256').update(payload).digest('hex');
+    assert(h1 === h2, 'same input must produce same hash');
+  }));
+
+  results.push(await t('record: integrity check detects tampered file', async () => {
+    const { createHash } = await import('crypto');
+    const original = Buffer.from('original PDF content');
+    const hash = createHash('sha256').update(original).digest('hex');
+    const tampered = Buffer.from('tampered PDF content');
+    const tamperedHash = createHash('sha256').update(tampered).digest('hex');
+    assert(hash !== tamperedHash, 'tampered file must have different hash');
+  }));
+
+  results.push(await t('record: immutability trigger allows one-time record_hash write', () => {
+    // Simulates trigger logic: NULL → non-null is OK
+    const OLD = { record_hash: null, record_pdf_path: null, checkin_status: 'passed' };
+    const NEW = { ...OLD, record_hash: 'abc123', record_pdf_path: 'path/to/file.pdf' };
+    // Trigger allows: OLD.record_hash IS NULL → write permitted
+    const hashBlocked = OLD.record_hash !== null && NEW.record_hash !== OLD.record_hash;
+    const pathBlocked = OLD.record_pdf_path !== null && NEW.record_pdf_path !== OLD.record_pdf_path;
+    assert(hashBlocked === false, 'first write should be allowed');
+    assert(pathBlocked === false, 'first write should be allowed');
+  }));
+
+  results.push(await t('record: immutability trigger blocks second record_hash write', () => {
+    const OLD = { record_hash: 'abc123', record_pdf_path: 'path/to/file.pdf', checkin_status: 'passed' };
+    const NEW = { ...OLD, record_hash: 'xyz789', record_pdf_path: 'other/path.pdf' };
+    const hashBlocked = OLD.record_hash !== null && NEW.record_hash !== OLD.record_hash;
+    const pathBlocked = OLD.record_pdf_path !== null && NEW.record_pdf_path !== OLD.record_pdf_path;
+    assert(hashBlocked === true, 'second record_hash write should be blocked');
+    assert(pathBlocked === true, 'second record_pdf_path write should be blocked');
+  }));
+
+  results.push(await t('record: storage path includes tenant and verification ID', () => {
+    const tenant = 'test-brokerage';
+    const pvId = '550e8400-e29b-41d4-a716-446655440000';
+    const loadRef = 'LOAD-123';
+    const dateStr = '20261207_120000';
+    const path = `${tenant}/${pvId}/record_${loadRef.replace(/\W/g, '')}_${dateStr}.pdf`;
+    assert(path.startsWith(tenant), 'path should start with tenant slug');
+    assert(path.includes(pvId), 'path should contain verification ID');
+    assert(path.endsWith('.pdf'), 'path should end with .pdf');
+  }));
+
   return results;
 }

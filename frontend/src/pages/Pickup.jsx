@@ -65,6 +65,7 @@ export default function Pickup() {
   const [detail, setDetail] = useState(null);
   const [attempts, setAttempts] = useState([]);
   const [failing, setFailing] = useState(false);
+  const [generating, setGenerating] = useState(false);
 
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }));
 
@@ -120,6 +121,32 @@ export default function Pickup() {
       }
     } catch { /* ignore */ }
     setFailing(false);
+  }
+
+  async function generateRecord(id) {
+    setGenerating(true);
+    try {
+      const res = await fetch(`/api/pickup/${id}/finalize`, { method: 'POST' });
+      if (res.ok) {
+        viewDetail(id);
+        loadList();
+      }
+    } catch { /* ignore */ }
+    setGenerating(false);
+  }
+
+  async function downloadRecord(id) {
+    try {
+      const res = await fetch(`/api/pickup/${id}/record`);
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `pickup_record_${id}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch { /* ignore */ }
   }
 
   const checkinLink = (token) => `${window.location.origin}/checkin/${token}`;
@@ -284,6 +311,28 @@ export default function Pickup() {
                 >
                   {failing ? 'Marking…' : 'Mark as Failed'}
                 </button>
+              </div>
+            )}
+
+            {/* ── Load Record (passed/failed only) ── */}
+            {['passed', 'failed'].includes(detail.checkin_status) && (
+              <div style={{ marginTop: 16, borderTop: '1px solid #e2e8f0', paddingTop: 12, display: 'flex', gap: 8, alignItems: 'center' }}>
+                {detail.record_hash ? (
+                  <>
+                    <button onClick={() => downloadRecord(detail.id)} style={{ ...btn('#1e3a5f'), padding: '8px 16px', fontSize: 13 }}>
+                      Download Record
+                    </button>
+                    <span style={{ fontSize: 11, color: '#64748b' }}>SHA-256: {detail.record_hash.slice(0, 16)}…</span>
+                  </>
+                ) : (
+                  <button
+                    onClick={() => generateRecord(detail.id)}
+                    disabled={generating}
+                    style={{ ...btn(generating ? '#e2e8f0' : '#f97316', generating ? '#94a3b8' : '#fff'), padding: '8px 16px', fontSize: 13 }}
+                  >
+                    {generating ? 'Generating…' : 'Generate Load Record'}
+                  </button>
+                )}
               </div>
             )}
           </div>
