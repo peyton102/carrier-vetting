@@ -192,6 +192,12 @@ export default function Pickup() {
                   ['Pickup Address', detail.pickup_address],
                   ['Check-in Status', null, statusBadge(detail.checkin_status)],
                   ['Check-in Link', null, <span key="cl"><code style={{ fontSize: 11 }}>{checkinLink(detail.checkin_token)}</code> <button onClick={() => copyLink(detail.checkin_token)} style={{ ...btn('#e2e8f0', '#334155'), padding: '2px 8px', fontSize: 11 }}>Copy</button></span>],
+                  ...(detail.checkin_completed_at ? [
+                    ['Check-in Time', new Date(detail.checkin_completed_at).toLocaleString()],
+                    ['Driver Confirmed', detail.checkin_name_confirmed],
+                    ['Distance', detail.checkin_distance_mi != null ? `${detail.checkin_distance_mi} miles` : 'No pickup address'],
+                    ['Location', detail.checkin_lat != null ? `${detail.checkin_lat.toFixed(5)}, ${detail.checkin_lng.toFixed(5)}` : '—'],
+                  ] : []),
                   ['Expires', new Date(detail.checkin_expires_at).toLocaleString()],
                   ['Created', new Date(detail.created_at).toLocaleString()],
                 ].map(([lbl, val, el], i) => (

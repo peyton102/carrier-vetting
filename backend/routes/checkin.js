@@ -1,0 +1,186 @@
+// ── Driver Check-In routes (PUBLIC — no auth) ────────────────────────────────
+// Token-based: driver opens a link texted by the dispatcher.
+// Security:
+//   - Token expires after pickup_checkin_expiry_hours (default 24h)
+//   - Rate-limited: max 10 attempts per token per 15 minutes
+//   - One completed submission per token (passed/failed is final)
+//   - Re-check-in = dispatcher creates a new verification (new token)
+//
+// Mounted BEFORE requireAuth in server.js.
+
+import express from 'express';
+import { createClient } from '@supabase/supabase-js';
+import { distanceMiles } from '../lib/geocode.js';
+import { fetchSettings } from '../lib/settings.js';
+
+const router = express.Router();
+
+function getSupabase() {
+  return createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+}
+
+// ── In-memory rate limiter (per token) ───────────────────────────────────────
+const RATE_WINDOW_MS = 15 * 60 * 1000;  // 15 minutes
+const RATE_MAX       = 10;               // max attempts per window
+const rateBuckets    = new Map();        // token → { count, resetAt }
+
+function rateCheck(token) {
+  const now = Date.now();
+  let bucket = rateBuckets.get(token);
+  if (!bucket || now > bucket.resetAt) {
+    bucket = { count: 0, resetAt: now + RATE_WINDOW_MS };
+    rateBuckets.set(token, bucket);
+  }
+  bucket.count++;
+  return bucket.count <= RATE_MAX;
+}
+
+// Periodic cleanup of expired buckets (every 5 minutes)
+setInterval(() => {
+  const now = Date.now();
+  for (const [token, bucket] of rateBuckets) {
+    if (now > bucket.resetAt) rateBuckets.delete(token);
+  }
+}, 5 * 60 * 1000).unref();
+
+// ── Helper: load verification by token with common guards ────────────────────
+async function loadByToken(token, res) {
+  if (!token || token.length < 30) {
+    res.status(400).json({ error: 'Invalid check-in link' });
+    return null;
+  }
+
+  if (!rateCheck(token)) {
+    res.status(429).json({ error: 'Too many attempts — try again later' });
+    return null;
+  }
+
+  const supabase = getSupabase();
+  const { data, error } = await supabase
+    .from('pickup_verifications')
+    .select('*')
+    .eq('checkin_token', token)
+    .single();
+
+  if (error || !data) {
+    res.status(404).json({ error: 'Check-in link not found' });
+    return null;
+  }
+
+  // Expire if past deadline (auto-transition pending → expired)
+  if (data.checkin_status === 'pending' && new Date(data.checkin_expires_at) < new Date()) {
+    supabase
+      .from('pickup_verifications')
+      .update({ checkin_status: 'expired' })
+      .eq('id', data.id)
+      .eq('checkin_status', 'pending')
+      .then(({ error: upErr }) => { if (upErr) console.warn('[CHECKIN] Auto-expire failed:', upErr.message); });
+    res.status(410).json({ error: 'This check-in link has expired — contact your dispatcher for a new one' });
+    return null;
+  }
+
+  if (data.checkin_status !== 'pending') {
+    const msgs = {
+      passed:  'Check-in already completed successfully',
+      failed:  'Check-in already completed (failed) — contact your dispatcher for a new link',
+      expired: 'This check-in link has expired — contact your dispatcher for a new one',
+    };
+    res.status(410).json({ error: msgs[data.checkin_status] || 'Check-in is no longer available' });
+    return null;
+  }
+
+  return data;
+}
+
+// ── GET /api/checkin/:token — driver loads the check-in page ─────────────────
+// Returns just the info the driver needs to see: their name, carrier, load ref.
+// No sensitive data (no tenant slug, no VIN, no full DB row).
+router.get('/:token', async (req, res, next) => {
+  try {
+    const data = await loadByToken(req.params.token, res);
+    if (!data) return; // response already sent
+
+    res.json({
+      driverName:    data.driver_name,
+      carrierName:   data.carrier_name,
+      loadRef:       data.load_ref,
+      tractorUnit:   data.tractor_unit,
+      trailerNumber: data.trailer_number,
+      hasPickupAddress: !!(data.pickup_lat && data.pickup_lng),
+    });
+  } catch (e) { next(e); }
+});
+
+// ── POST /api/checkin/:token/submit — driver submits check-in ────────────────
+// Receives: { lat, lng, confirmedName }
+// One submission per token. Result is final (passed or failed).
+router.post('/:token/submit', async (req, res, next) => {
+  try {
+    const data = await loadByToken(req.params.token, res);
+    if (!data) return;
+
+    const { lat, lng, confirmedName } = req.body;
+
+    if (lat == null || lng == null) {
+      return res.status(400).json({ error: 'Location is required — please allow location access and try again' });
+    }
+    if (!confirmedName || typeof confirmedName !== 'string' || !confirmedName.trim()) {
+      return res.status(400).json({ error: 'Name confirmation is required' });
+    }
+
+    const driverLat = parseFloat(lat);
+    const driverLng = parseFloat(lng);
+    if (isNaN(driverLat) || isNaN(driverLng) || Math.abs(driverLat) > 90 || Math.abs(driverLng) > 180) {
+      return res.status(400).json({ error: 'Invalid location coordinates' });
+    }
+
+    // Calculate distance if we have pickup coordinates
+    let distance = null;
+    const hasPickupCoords = data.pickup_lat != null && data.pickup_lng != null;
+    if (hasPickupCoords) {
+      distance = Math.round(distanceMiles(driverLat, driverLng, data.pickup_lat, data.pickup_lng) * 100) / 100;
+    }
+
+    // Fetch geofence setting
+    const cfg = await fetchSettings(data.tenant_slug);
+    const geofenceMiles = parseFloat(cfg.pickupGeofenceMiles) || 5;
+
+    // Determine pass/fail
+    const withinGeofence = !hasPickupCoords || distance <= geofenceMiles;
+    const status = withinGeofence ? 'passed' : 'failed';
+
+    const supabase = getSupabase();
+    const { error: upErr } = await supabase
+      .from('pickup_verifications')
+      .update({
+        checkin_status:        status,
+        checkin_lat:           driverLat,
+        checkin_lng:           driverLng,
+        checkin_distance_mi:   distance,
+        checkin_name_confirmed: confirmedName.trim(),
+        checkin_completed_at:  new Date().toISOString(),
+      })
+      .eq('id', data.id)
+      .eq('checkin_status', 'pending');  // guard: only pending → passed/failed
+
+    if (upErr) throw upErr;
+
+    if (status === 'passed') {
+      res.json({
+        status: 'passed',
+        message: 'Check-in successful — your dispatcher has been notified',
+        distance: hasPickupCoords ? distance : null,
+        geofenceMiles: hasPickupCoords ? geofenceMiles : null,
+      });
+    } else {
+      res.json({
+        status: 'failed',
+        message: `Location is ${distance} miles from the pickup address (must be within ${geofenceMiles} miles). Contact your dispatcher.`,
+        distance,
+        geofenceMiles,
+      });
+    }
+  } catch (e) { next(e); }
+});
+
+export default router;

@@ -10,6 +10,7 @@ import { randomUUID } from 'crypto';
 import { createClient } from '@supabase/supabase-js';
 import { decodeVin } from '../lib/nhtsa.js';
 import { checkLineType } from '../lib/twilio_lookup.js';
+import { geocodeAddress } from '../lib/geocode.js';
 import { fetchSettings } from '../lib/settings.js';
 
 const router = express.Router();
@@ -49,10 +50,11 @@ router.post('/', async (req, res, next) => {
       }
     }
 
-    // Run VIN decode and phone line type check in parallel
-    const [vinResult, lineResult] = await Promise.all([
+    // Run VIN decode, phone line type check, and address geocode in parallel
+    const [vinResult, lineResult, geoResult] = await Promise.all([
       decodeVin(tractorVin),
       checkLineType(driverCell),
+      geocodeAddress(pickupAddress),
     ]);
 
     // Fetch settings for expiry
@@ -80,6 +82,8 @@ router.post('/', async (req, res, next) => {
       checkin_status:        'pending',
       checkin_expires_at:    checkinExpiresAt,
       pickup_address:        pickupAddress?.trim() || null,
+      pickup_lat:            geoResult?.lat ?? null,
+      pickup_lng:            geoResult?.lng ?? null,
     };
 
     const { data, error: insertErr } = await supabase

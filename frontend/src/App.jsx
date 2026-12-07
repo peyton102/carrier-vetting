@@ -8,6 +8,7 @@ import Activate       from './pages/Activate.jsx';
 import Monitoring     from './pages/Monitoring.jsx';
 import UsedCarriers   from './pages/UsedCarriers.jsx';
 import Pickup         from './pages/Pickup.jsx';
+import DriverCheckin   from './pages/DriverCheckin.jsx';
 import AlertBanner    from './components/AlertBanner.jsx';
 import ResetPassword  from './pages/ResetPassword.jsx';
 
@@ -356,6 +357,16 @@ export default function App() {
       </div>
     </div>
   );
+
+  // /checkin is fully public — render before any auth check so drivers always see it
+  const path = window.location.pathname;
+  if (path.startsWith('/checkin/')) {
+    return (
+      <Routes>
+        <Route path="/checkin/:token" element={<DriverCheckin />} />
+      </Routes>
+    );
+  }
 
   // /activate is public — render before the auth gate
   if (!user) {

@@ -26,6 +26,7 @@ import monitoringRouter   from './routes/monitoring.js';
 import insuranceRouter    from './routes/insurance.js';
 import chameleonRouter    from './routes/chameleon.js';
 import pickupRouter       from './routes/pickup.js';
+import checkinRouter      from './routes/checkin.js';
 import { startMonitoringJob } from './lib/monitor.js';
 
 const app = express();
@@ -84,6 +85,7 @@ app.post('/api/logout', (req, res) => {
 // ── Public routes (no auth required) — must be registered BEFORE requireAuth ──
 app.use('/api/invite',       inviteRouter);
 app.use('/api/reset',        resetRouter);
+app.use('/api/checkin',      checkinRouter);
 
 // ── All routes below require valid JWT ────────────────────────────────────────
 app.use('/api', requireAuth);
