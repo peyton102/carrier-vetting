@@ -46,6 +46,12 @@ export function rowToCfg(row) {
     mileagePerUnitMin:                      row.mileage_per_unit_min,
     mileagePerUnitMax:                      row.mileage_per_unit_max,
     driversPerTruckMax:                     row.drivers_per_truck_max,
+    // Pickup verification
+    pickupGeofenceMiles:                    row.pickup_geofence_miles,
+    pickupCheckinExpiryHours:               row.pickup_checkin_expiry_hours,
+    // MCS-150 contact change
+    mcs150ChangeDays:                       row.mcs150_change_days,
+    mcs150ChangeAction:                     row.mcs150_change_action,
   };
 }
 

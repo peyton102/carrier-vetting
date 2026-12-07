@@ -7,6 +7,7 @@ import Admin          from './pages/Admin.jsx';
 import Activate       from './pages/Activate.jsx';
 import Monitoring     from './pages/Monitoring.jsx';
 import UsedCarriers   from './pages/UsedCarriers.jsx';
+import Pickup         from './pages/Pickup.jsx';
 import AlertBanner    from './components/AlertBanner.jsx';
 import ResetPassword  from './pages/ResetPassword.jsx';
 
@@ -399,6 +400,7 @@ export default function App() {
           {navLink('/monitoring',   'Monitoring')}
           {navLink('/certificates',   'Certificates')}
           {navLink('/used-carriers', 'Used Carriers')}
+          {navLink('/pickup',        'Pickup')}
           {navLink('/settings',      'Settings')}
           {user.isAdmin && navLink('/admin', 'Admin')}
         </span>
@@ -432,6 +434,7 @@ export default function App() {
           <Route path="/monitoring"   element={<Monitoring />} />
           <Route path="/certificates" element={<Certificates />} />
           <Route path="/used-carriers" element={<UsedCarriers />} />
+          <Route path="/pickup"       element={<Pickup />} />
           <Route path="/settings"     element={<Settings settings={settings} onSave={setSettings} />} />
           <Route path="/admin"        element={user.isAdmin ? <Admin /> : <Navigate to="/vetting" replace />} />
           <Route path="*"             element={<Navigate to="/vetting" replace />} />

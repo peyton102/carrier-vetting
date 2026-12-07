@@ -67,6 +67,12 @@ export const DEFAULT_SETTINGS = {
   safetyRatingConditionalAction: 'reject',
   // ── Alert email recipients ────────────────────────────────────────────────
   alertRecipients: '',
+  // ── Pickup verification ─────────────────────────────────────────────────
+  pickupGeofenceMiles:      5,
+  pickupCheckinExpiryHours: 24,
+  // ── MCS-150 contact change lookback ─────────────────────────────────────
+  mcs150ChangeDays:   60,
+  mcs150ChangeAction: 'hold',   // 'hold' | 'note' | 'off'
 };
 
 // Format an ISO date (YYYY-MM-DD) as MM/DD/YYYY for display in reason strings.

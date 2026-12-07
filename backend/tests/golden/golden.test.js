@@ -50,7 +50,7 @@ const CFG = { ...DEFAULT_SETTINGS, ...definedMapped };
 if (SETTINGS_ROW) {
   const mapped = rawMapped;
   // Columns that rowToCfg maps but don't exist in the DB table yet — default is used.
-  const DB_COLUMN_MISSING = new Set(['chameleonLookbackDays']);
+  const DB_COLUMN_MISSING = new Set(['chameleonLookbackDays', 'pickupGeofenceMiles', 'pickupCheckinExpiryHours', 'mcs150ChangeDays', 'mcs150ChangeAction']);
   for (const [key, val] of Object.entries(mapped)) {
     if (DB_COLUMN_MISSING.has(key)) continue;
     if (val === undefined && key in DEFAULT_SETTINGS) {

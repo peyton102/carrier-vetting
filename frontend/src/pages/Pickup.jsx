@@ -1,0 +1,248 @@
+import { useState, useEffect } from 'react';
+
+const card = {
+  background: '#fff', borderRadius: 10, border: '1px solid #e2e8f0',
+  boxShadow: '0 1px 4px rgba(0,0,0,.04)', padding: '24px 28px', marginBottom: 20,
+};
+const label = { display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 4 };
+const input = {
+  width: '100%', padding: '8px 12px', border: '1.5px solid #cbd5e1', borderRadius: 6,
+  fontSize: 14, fontFamily: 'inherit', boxSizing: 'border-box', background: '#f8fafc',
+};
+const btn = (bg, color = '#fff') => ({
+  padding: '9px 20px', border: 'none', borderRadius: 7, fontWeight: 700, fontSize: 14,
+  cursor: 'pointer', background: bg, color, fontFamily: 'inherit',
+});
+
+function Badge({ type, children }) {
+  const colors = {
+    green:  { bg: '#dcfce7', text: '#166534' },
+    red:    { bg: '#fee2e2', text: '#991b1b' },
+    yellow: { bg: '#fef9c3', text: '#854d0e' },
+    gray:   { bg: '#f1f5f9', text: '#475569' },
+    blue:   { bg: '#dbeafe', text: '#1e40af' },
+  };
+  const c = colors[type] || colors.gray;
+  return <span style={{ display: 'inline-block', padding: '2px 10px', borderRadius: 20, fontSize: 12, fontWeight: 700, background: c.bg, color: c.text }}>{children}</span>;
+}
+
+function lineTypeBadge(lt) {
+  if (!lt) return null;
+  if (lt === 'mobile') return <Badge type="green">Mobile</Badge>;
+  if (lt === 'not_checked') return <Badge type="gray">Not checked</Badge>;
+  if (['nonFixedVoip', 'voip'].includes(lt)) return <Badge type="red">VoIP — flag</Badge>;
+  if (lt === 'fixedVoip') return <Badge type="yellow">Fixed VoIP</Badge>;
+  if (lt === 'landline') return <Badge type="yellow">Landline</Badge>;
+  if (lt === 'error') return <Badge type="gray">Check failed</Badge>;
+  return <Badge type="gray">{lt}</Badge>;
+}
+
+function vinBadge(v) {
+  if (!v) return null;
+  if (v.valid && v.isTruck) return <Badge type="green">Valid — {v.bodyClass}</Badge>;
+  if (v.valid && !v.isTruck) return <Badge type="red">Valid but NOT a truck-tractor: {v.bodyClass}</Badge>;
+  return <Badge type="red">Invalid VIN{v.error ? `: ${v.error}` : ''}</Badge>;
+}
+
+function statusBadge(s) {
+  if (s === 'passed') return <Badge type="green">Passed</Badge>;
+  if (s === 'failed') return <Badge type="red">Failed</Badge>;
+  if (s === 'expired') return <Badge type="gray">Expired</Badge>;
+  return <Badge type="yellow">Pending</Badge>;
+}
+
+export default function Pickup() {
+  const [form, setForm] = useState({
+    loadRef: '', dotNumber: '', carrierName: '',
+    driverName: '', driverCell: '', tractorVin: '',
+    tractorUnit: '', trailerNumber: '', pickupAddress: '',
+  });
+  const [submitting, setSubmitting] = useState(false);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+  const [list, setList] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [detail, setDetail] = useState(null);
+
+  const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }));
+
+  useEffect(() => { loadList(); }, []);
+
+  async function loadList() {
+    setLoading(true);
+    try {
+      const res = await fetch('/api/pickup');
+      if (res.ok) setList(await res.json());
+    } catch { /* ignore */ }
+    setLoading(false);
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setError(''); setResult(null); setSubmitting(true);
+    try {
+      const res = await fetch('/api/pickup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(form),
+      });
+      const data = await res.json();
+      if (!res.ok) { setError(data.error || 'Failed'); return; }
+      setResult(data);
+      setForm({ loadRef: '', dotNumber: '', carrierName: '', driverName: '', driverCell: '', tractorVin: '', tractorUnit: '', trailerNumber: '', pickupAddress: '' });
+      loadList();
+    } catch (err) { setError(err.message); }
+    finally { setSubmitting(false); }
+  }
+
+  async function viewDetail(id) {
+    try {
+      const res = await fetch(`/api/pickup/${id}`);
+      if (res.ok) setDetail(await res.json());
+    } catch { /* ignore */ }
+  }
+
+  const checkinLink = (token) => `${window.location.origin}/checkin/${token}`;
+
+  async function copyLink(token) {
+    try { await navigator.clipboard.writeText(checkinLink(token)); } catch { /* fallback */ }
+  }
+
+  return (
+    <div style={{ maxWidth: 900, margin: '0 auto', padding: 20 }}>
+      <h2 style={{ fontSize: 22, fontWeight: 800, marginBottom: 16, color: '#0f172a' }}>Pickup Verification</h2>
+
+      {/* ── New verification form ─────────────────────────────────── */}
+      <div style={card}>
+        <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 14, color: '#0f172a' }}>New Verification</h3>
+        <form onSubmit={handleSubmit}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 16px' }}>
+            <div><label style={label}>Load Ref *</label><input style={input} value={form.loadRef} onChange={set('loadRef')} required /></div>
+            <div><label style={label}>DOT Number *</label><input style={input} value={form.dotNumber} onChange={set('dotNumber')} required /></div>
+            <div><label style={label}>Carrier Name</label><input style={input} value={form.carrierName} onChange={set('carrierName')} /></div>
+            <div><label style={label}>Pickup Address</label><input style={input} value={form.pickupAddress} onChange={set('pickupAddress')} placeholder="123 Main St, City, ST 12345" /></div>
+          </div>
+
+          <div style={{ borderTop: '1px solid #e2e8f0', margin: '16px 0', paddingTop: 14 }}>
+            <div style={{ fontSize: 14, fontWeight: 700, color: '#475569', marginBottom: 10 }}>Driver & Equipment</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 16px' }}>
+              <div><label style={label}>Driver Name *</label><input style={input} value={form.driverName} onChange={set('driverName')} required /></div>
+              <div><label style={label}>Driver Cell *</label><input style={input} value={form.driverCell} onChange={set('driverCell')} placeholder="(555) 123-4567" required /></div>
+              <div style={{ gridColumn: 'span 2' }}><label style={label}>Tractor VIN *</label><input style={input} value={form.tractorVin} onChange={set('tractorVin')} placeholder="17-character VIN" required /></div>
+              <div><label style={label}>Tractor Unit #</label><input style={input} value={form.tractorUnit} onChange={set('tractorUnit')} /></div>
+              <div><label style={label}>Trailer #</label><input style={input} value={form.trailerNumber} onChange={set('trailerNumber')} /></div>
+            </div>
+          </div>
+
+          {error && <div style={{ color: '#dc2626', fontSize: 13, marginBottom: 10 }}>{error}</div>}
+
+          <button type="submit" disabled={submitting} style={btn(submitting ? '#e2e8f0' : '#f97316', submitting ? '#94a3b8' : '#fff')}>
+            {submitting ? 'Creating…' : 'Create Verification'}
+          </button>
+        </form>
+
+        {/* ── Inline result ───────────────────────────────────────── */}
+        {result && (
+          <div style={{ marginTop: 16, padding: 16, background: '#f0fdf4', borderRadius: 8, border: '1px solid #bbf7d0' }}>
+            <div style={{ fontWeight: 700, color: '#166534', marginBottom: 8 }}>Verification Created</div>
+            <div style={{ fontSize: 13, marginBottom: 6 }}>
+              <strong>VIN:</strong> {result.vinDecode?.make} {result.vinDecode?.model} {result.vinDecode?.year}{' '}
+              {vinBadge(result.vinDecode)}
+            </div>
+            <div style={{ fontSize: 13, marginBottom: 6 }}>
+              <strong>Phone:</strong> {lineTypeBadge(result.lineType?.lineType)}
+              {result.lineType?.carrier && <span style={{ marginLeft: 8, color: '#64748b' }}>({result.lineType.carrier})</span>}
+            </div>
+            <div style={{ fontSize: 13, marginBottom: 6 }}>
+              <strong>Check-in link:</strong>{' '}
+              <code style={{ fontSize: 12, background: '#e2e8f0', padding: '2px 6px', borderRadius: 4 }}>
+                {checkinLink(result.checkinToken)}
+              </code>{' '}
+              <button onClick={() => copyLink(result.checkinToken)} style={{ ...btn('#e2e8f0', '#334155'), padding: '3px 10px', fontSize: 12 }}>Copy</button>
+            </div>
+            <div style={{ fontSize: 12, color: '#64748b' }}>
+              Expires: {new Date(result.checkinExpiresAt).toLocaleString()}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* ── Detail modal ──────────────────────────────────────────── */}
+      {detail && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.3)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 999 }} onClick={() => setDetail(null)}>
+          <div style={{ ...card, maxWidth: 600, width: '90%', maxHeight: '80vh', overflow: 'auto' }} onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <h3 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>Verification Detail</h3>
+              <button onClick={() => setDetail(null)} style={{ background: 'none', border: 'none', fontSize: 18, cursor: 'pointer', color: '#64748b' }}>x</button>
+            </div>
+            <table style={{ width: '100%', fontSize: 13, borderCollapse: 'collapse' }}>
+              <tbody>
+                {[
+                  ['Load Ref', detail.load_ref],
+                  ['DOT', detail.dot_number],
+                  ['Carrier', detail.carrier_name],
+                  ['Driver', detail.driver_name],
+                  ['Driver Cell', detail.driver_cell],
+                  ['Phone Type', null, lineTypeBadge(detail.driver_cell_line_type)],
+                  ['Tractor VIN', detail.tractor_vin],
+                  ['VIN Status', null, vinBadge(detail.vin_decode)],
+                  ['VIN Decode', detail.vin_decode ? `${detail.vin_decode.make || ''} ${detail.vin_decode.model || ''} ${detail.vin_decode.year || ''} — ${detail.vin_decode.bodyClass || ''}` : ''],
+                  ['Tractor Unit', detail.tractor_unit],
+                  ['Trailer #', detail.trailer_number],
+                  ['Pickup Address', detail.pickup_address],
+                  ['Check-in Status', null, statusBadge(detail.checkin_status)],
+                  ['Check-in Link', null, <span key="cl"><code style={{ fontSize: 11 }}>{checkinLink(detail.checkin_token)}</code> <button onClick={() => copyLink(detail.checkin_token)} style={{ ...btn('#e2e8f0', '#334155'), padding: '2px 8px', fontSize: 11 }}>Copy</button></span>],
+                  ['Expires', new Date(detail.checkin_expires_at).toLocaleString()],
+                  ['Created', new Date(detail.created_at).toLocaleString()],
+                ].map(([lbl, val, el], i) => (
+                  <tr key={i} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                    <td style={{ padding: '6px 8px', fontWeight: 600, color: '#475569', whiteSpace: 'nowrap' }}>{lbl}</td>
+                    <td style={{ padding: '6px 8px', color: '#0f172a' }}>{el || val || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ── List ──────────────────────────────────────────────────── */}
+      <div style={card}>
+        <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 14, color: '#0f172a' }}>Recent Verifications</h3>
+        {loading ? (
+          <div style={{ color: '#64748b', fontSize: 13 }}>Loading…</div>
+        ) : list.length === 0 ? (
+          <div style={{ color: '#64748b', fontSize: 13 }}>No verifications yet.</div>
+        ) : (
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+              <thead>
+                <tr style={{ borderBottom: '2px solid #e2e8f0' }}>
+                  {['Load Ref', 'Carrier', 'Driver', 'VIN', 'Phone', 'Check-in', 'Created', ''].map(h => (
+                    <th key={h} style={{ padding: '6px 8px', textAlign: 'left', fontWeight: 700, color: '#475569', whiteSpace: 'nowrap' }}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {list.map(r => (
+                  <tr key={r.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                    <td style={{ padding: '6px 8px', fontWeight: 600 }}>{r.load_ref}</td>
+                    <td style={{ padding: '6px 8px' }}>{r.carrier_name || r.dot_number}</td>
+                    <td style={{ padding: '6px 8px' }}>{r.driver_name}</td>
+                    <td style={{ padding: '6px 8px' }}>{r.vin_valid === true ? vinBadge(r.vin_decode) : r.vin_valid === false ? <Badge type="red">Invalid</Badge> : '—'}</td>
+                    <td style={{ padding: '6px 8px' }}>{lineTypeBadge(r.driver_cell_line_type)}</td>
+                    <td style={{ padding: '6px 8px' }}>{statusBadge(r.checkin_status)}</td>
+                    <td style={{ padding: '6px 8px', color: '#64748b', whiteSpace: 'nowrap' }}>{new Date(r.created_at).toLocaleDateString()}</td>
+                    <td style={{ padding: '6px 8px' }}>
+                      <button onClick={() => viewDetail(r.id)} style={{ ...btn('#f1f5f9', '#334155'), padding: '3px 10px', fontSize: 12 }}>View</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
