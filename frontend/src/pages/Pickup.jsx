@@ -63,6 +63,8 @@ export default function Pickup() {
   const [list, setList] = useState([]);
   const [loading, setLoading] = useState(true);
   const [detail, setDetail] = useState(null);
+  const [attempts, setAttempts] = useState([]);
+  const [failing, setFailing] = useState(false);
 
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }));
 
@@ -97,9 +99,27 @@ export default function Pickup() {
 
   async function viewDetail(id) {
     try {
-      const res = await fetch(`/api/pickup/${id}`);
-      if (res.ok) setDetail(await res.json());
+      const [detailRes, attemptsRes] = await Promise.all([
+        fetch(`/api/pickup/${id}`),
+        fetch(`/api/pickup/${id}/attempts`),
+      ]);
+      if (detailRes.ok) setDetail(await detailRes.json());
+      if (attemptsRes.ok) setAttempts(await attemptsRes.json());
+      else setAttempts([]);
     } catch { /* ignore */ }
+  }
+
+  async function markFailed(id) {
+    if (!confirm('Mark this verification as FAILED? This cannot be undone.')) return;
+    setFailing(true);
+    try {
+      const res = await fetch(`/api/pickup/${id}/fail`, { method: 'POST' });
+      if (res.ok) {
+        viewDetail(id);
+        loadList();
+      }
+    } catch { /* ignore */ }
+    setFailing(false);
   }
 
   const checkinLink = (token) => `${window.location.origin}/checkin/${token}`;
@@ -169,11 +189,11 @@ export default function Pickup() {
 
       {/* ── Detail modal ──────────────────────────────────────────── */}
       {detail && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.3)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 999 }} onClick={() => setDetail(null)}>
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.3)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 999 }} onClick={() => { setDetail(null); setAttempts([]); }}>
           <div style={{ ...card, maxWidth: 600, width: '90%', maxHeight: '80vh', overflow: 'auto' }} onClick={e => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
               <h3 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>Verification Detail</h3>
-              <button onClick={() => setDetail(null)} style={{ background: 'none', border: 'none', fontSize: 18, cursor: 'pointer', color: '#64748b' }}>x</button>
+              <button onClick={() => { setDetail(null); setAttempts([]); }} style={{ background: 'none', border: 'none', fontSize: 18, cursor: 'pointer', color: '#64748b' }}>x</button>
             </div>
             <table style={{ width: '100%', fontSize: 13, borderCollapse: 'collapse' }}>
               <tbody>
@@ -208,6 +228,52 @@ export default function Pickup() {
                 ))}
               </tbody>
             </table>
+
+            {/* ── Check-in attempts log ─────────────────────── */}
+            {attempts.length > 0 && (
+              <div style={{ marginTop: 16 }}>
+                <div style={{ fontSize: 14, fontWeight: 700, color: '#475569', marginBottom: 8 }}>Check-in Attempts</div>
+                <table style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '2px solid #e2e8f0' }}>
+                      {['Time', 'Name', 'Distance', 'Result'].map(h => (
+                        <th key={h} style={{ padding: '4px 6px', textAlign: 'left', fontWeight: 700, color: '#475569' }}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {attempts.map(a => (
+                      <tr key={a.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                        <td style={{ padding: '4px 6px', whiteSpace: 'nowrap', color: '#64748b' }}>{new Date(a.attempted_at).toLocaleString()}</td>
+                        <td style={{ padding: '4px 6px' }}>
+                          {a.name_entered}
+                          {a.name_mismatch && <Badge type="red">mismatch</Badge>}
+                        </td>
+                        <td style={{ padding: '4px 6px' }}>{a.distance_mi != null ? `${a.distance_mi} mi` : '—'}</td>
+                        <td style={{ padding: '4px 6px' }}>
+                          {a.result === 'passed' ? <Badge type="green">Passed</Badge>
+                            : a.result === 'name_mismatch' ? <Badge type="red">Name mismatch</Badge>
+                            : <Badge type="yellow">Outside geofence</Badge>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {/* ── Mark Failed button (only for pending verifications) ── */}
+            {detail.checkin_status === 'pending' && (
+              <div style={{ marginTop: 16, borderTop: '1px solid #e2e8f0', paddingTop: 12 }}>
+                <button
+                  onClick={() => markFailed(detail.id)}
+                  disabled={failing}
+                  style={{ ...btn(failing ? '#e2e8f0' : '#dc2626', failing ? '#94a3b8' : '#fff'), padding: '8px 16px', fontSize: 13 }}
+                >
+                  {failing ? 'Marking…' : 'Mark as Failed'}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

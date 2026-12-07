@@ -6,6 +6,11 @@
 //   - One completed submission per token (passed/failed is final)
 //   - Re-check-in = dispatcher creates a new verification (new token)
 //
+// Check-in result logic:
+//   - Inside geofence → 'passed'
+//   - Outside geofence → stays 'pending', attempt logged, driver told to try again
+//   - 'failed' only by dispatcher action or name mismatch flag
+//
 // Mounted BEFORE requireAuth in server.js.
 
 import express from 'express';
@@ -113,7 +118,8 @@ router.get('/:token', async (req, res, next) => {
 
 // ── POST /api/checkin/:token/submit — driver submits check-in ────────────────
 // Receives: { lat, lng, confirmedName }
-// One submission per token. Result is final (passed or failed).
+// Inside geofence → 'passed'. Outside → stays 'pending', attempt logged.
+// Name mismatch → flagged in attempt, stays 'pending' (dispatcher decides).
 router.post('/:token/submit', async (req, res, next) => {
   try {
     const data = await loadByToken(req.params.token, res);
@@ -141,45 +147,77 @@ router.post('/:token/submit', async (req, res, next) => {
       distance = Math.round(distanceMiles(driverLat, driverLng, data.pickup_lat, data.pickup_lng) * 100) / 100;
     }
 
+    // Check name mismatch (case-insensitive)
+    const nameMismatch = confirmedName.trim().toLowerCase() !== data.driver_name.trim().toLowerCase();
+
     // Fetch geofence setting
     const cfg = await fetchSettings(data.tenant_slug);
     const geofenceMiles = parseFloat(cfg.pickupGeofenceMiles) || 5;
 
-    // Determine pass/fail
+    // Determine result
     const withinGeofence = !hasPickupCoords || distance <= geofenceMiles;
-    const status = withinGeofence ? 'passed' : 'failed';
+    let attemptResult;
+    if (nameMismatch) attemptResult = 'name_mismatch';
+    else if (!withinGeofence) attemptResult = 'outside_geofence';
+    else attemptResult = 'passed';
 
     const supabase = getSupabase();
-    const { error: upErr } = await supabase
-      .from('pickup_verifications')
-      .update({
-        checkin_status:        status,
-        checkin_lat:           driverLat,
-        checkin_lng:           driverLng,
-        checkin_distance_mi:   distance,
-        checkin_name_confirmed: confirmedName.trim(),
-        checkin_completed_at:  new Date().toISOString(),
-      })
-      .eq('id', data.id)
-      .eq('checkin_status', 'pending');  // guard: only pending → passed/failed
 
-    if (upErr) throw upErr;
+    // Log the attempt
+    await supabase
+      .from('pickup_checkin_attempts')
+      .insert({
+        verification_id: data.id,
+        lat:             driverLat,
+        lng:             driverLng,
+        distance_mi:     distance,
+        name_entered:    confirmedName.trim(),
+        name_mismatch:   nameMismatch,
+        result:          attemptResult,
+      });
 
-    if (status === 'passed') {
-      res.json({
-        status: 'passed',
+    // Only mark 'passed' if within geofence AND name matches
+    if (attemptResult === 'passed') {
+      const { error: upErr } = await supabase
+        .from('pickup_verifications')
+        .update({
+          checkin_status:        'passed',
+          checkin_lat:           driverLat,
+          checkin_lng:           driverLng,
+          checkin_distance_mi:   distance,
+          checkin_name_confirmed: confirmedName.trim(),
+          checkin_completed_at:  new Date().toISOString(),
+        })
+        .eq('id', data.id)
+        .eq('checkin_status', 'pending');
+
+      if (upErr) throw upErr;
+
+      return res.json({
+        status:  'passed',
         message: 'Check-in successful — your dispatcher has been notified',
         distance: hasPickupCoords ? distance : null,
         geofenceMiles: hasPickupCoords ? geofenceMiles : null,
       });
-    } else {
-      res.json({
-        status: 'failed',
-        message: `Location is ${distance} miles from the pickup address (must be within ${geofenceMiles} miles). Contact your dispatcher.`,
-        distance,
-        geofenceMiles,
+    }
+
+    // Outside geofence or name mismatch — stay pending
+    if (nameMismatch) {
+      return res.json({
+        status:  'pending',
+        reason:  'name_mismatch',
+        message: 'The name you entered does not match our records. Your dispatcher has been notified.',
       });
     }
+
+    // Outside geofence
+    res.json({
+      status:  'pending',
+      reason:  'outside_geofence',
+      message: `You are ${distance} miles from the pickup location. Please try again when you arrive (must be within ${geofenceMiles} miles).`,
+      distance,
+      geofenceMiles,
+    });
   } catch (e) { next(e); }
 });
 

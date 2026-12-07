@@ -157,6 +157,56 @@ router.get('/:id', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// ── GET /api/pickup/:id/attempts — list check-in attempts for a verification ─
+router.get('/:id/attempts', async (req, res, next) => {
+  try {
+    const tenant = req.auth.tenant;
+    const supabase = getSupabase();
+
+    // Verify the verification belongs to this tenant
+    const { data: pv, error: pvErr } = await supabase
+      .from('pickup_verifications')
+      .select('id')
+      .eq('id', req.params.id)
+      .eq('tenant_slug', tenant)
+      .single();
+
+    if (pvErr || !pv) return res.status(404).json({ error: 'Verification not found' });
+
+    const { data, error } = await supabase
+      .from('pickup_checkin_attempts')
+      .select('id, lat, lng, distance_mi, name_entered, name_mismatch, result, attempted_at')
+      .eq('verification_id', pv.id)
+      .order('attempted_at', { ascending: false });
+
+    if (error) throw error;
+    res.json(data ?? []);
+  } catch (e) { next(e); }
+});
+
+// ── POST /api/pickup/:id/fail — dispatcher marks verification as failed ──────
+router.post('/:id/fail', async (req, res, next) => {
+  try {
+    const tenant = req.auth.tenant;
+    const supabase = getSupabase();
+
+    const { data, error } = await supabase
+      .from('pickup_verifications')
+      .update({ checkin_status: 'failed', checkin_completed_at: new Date().toISOString() })
+      .eq('id', req.params.id)
+      .eq('tenant_slug', tenant)
+      .eq('checkin_status', 'pending')
+      .select('id, checkin_status')
+      .single();
+
+    if (error || !data) {
+      return res.status(400).json({ error: 'Verification not found or not in pending status' });
+    }
+
+    res.json({ id: data.id, checkinStatus: data.checkin_status });
+  } catch (e) { next(e); }
+});
+
 // ── POST /api/pickup/:id/expire — manually expire a pending check-in ────────
 router.post('/:id/expire', async (req, res, next) => {
   try {

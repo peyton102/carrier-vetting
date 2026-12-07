@@ -22,9 +22,10 @@ export default function DriverCheckin() {
   const { token } = useParams();
   const [info, setInfo]       = useState(null);
   const [error, setError]     = useState('');
-  const [step, setStep]       = useState('loading'); // loading | confirm | locating | submitting | done | error
+  const [step, setStep]       = useState('loading'); // loading | confirm | locating | submitting | done | retry | error
   const [result, setResult]   = useState(null);
   const [locError, setLocError] = useState('');
+  const [retryMsg, setRetryMsg] = useState('');
 
   // Load check-in info on mount
   useEffect(() => {
@@ -76,6 +77,11 @@ export default function DriverCheckin() {
       });
       const d = await res.json();
       if (!res.ok) { setError(d.error || 'Check-in failed'); setStep('error'); return; }
+      if (d.status === 'pending') {
+        setRetryMsg(d.message);
+        setStep('retry');
+        return;
+      }
       setResult(d);
       setStep('done');
     } catch {
@@ -147,6 +153,38 @@ export default function DriverCheckin() {
           </div>
           <div style={{ fontSize: 12, color: '#94a3b8', textAlign: 'center', marginTop: 16 }}>
             You may close this page.
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ── Retry (outside geofence or name mismatch) ─────────────────
+  if (step === 'retry') {
+    return (
+      <div style={wrap}>
+        <div style={card}>
+          <Brand />
+          <div style={{
+            background: '#fefce8', border: '1px solid #fde68a', borderRadius: 8,
+            padding: 16, marginTop: 16, textAlign: 'center',
+          }}>
+            <div style={{ fontSize: 32, marginBottom: 8 }}>&#x1F4CD;</div>
+            <div style={{ fontWeight: 700, fontSize: 16, color: '#854d0e', marginBottom: 8 }}>
+              Not at Pickup Yet
+            </div>
+            <div style={{ fontSize: 14, color: '#92400e' }}>
+              {retryMsg}
+            </div>
+          </div>
+          <button
+            onClick={() => { setRetryMsg(''); setStep('confirm'); }}
+            style={btn('#f97316')}
+          >
+            Try Again
+          </button>
+          <div style={{ fontSize: 11, color: '#94a3b8', textAlign: 'center', marginTop: 12 }}>
+            Open this link again when you arrive at the pickup location.
           </div>
         </div>
       </div>
