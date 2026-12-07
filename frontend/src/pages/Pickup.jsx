@@ -229,6 +229,18 @@ export default function Pickup() {
               </tbody>
             </table>
 
+            {/* ── Photos ─────────────────────────────────────── */}
+            {detail.photos?.length > 0 && (
+              <div style={{ marginTop: 16 }}>
+                <div style={{ fontSize: 14, fontWeight: 700, color: '#475569', marginBottom: 8 }}>Photos</div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  {detail.photos.map(p => (
+                    <PhotoThumb key={p.id} photo={p} verificationId={detail.id} />
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* ── Check-in attempts log ─────────────────────── */}
             {attempts.length > 0 && (
               <div style={{ marginTop: 16 }}>
@@ -315,6 +327,52 @@ export default function Pickup() {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+const PHOTO_LABELS = { cdl: 'CDL', cab_door: 'Cab Door', license_plate: 'License Plate', trailer: 'Trailer' };
+
+function PhotoThumb({ photo, verificationId }) {
+  const [url, setUrl] = useState(null);
+  const [loading, setLoading] = useState(false);
+
+  async function loadUrl() {
+    setLoading(true);
+    try {
+      const res = await fetch(`/api/pickup/${verificationId}/photos/${photo.id}/url`);
+      if (res.ok) {
+        const data = await res.json();
+        setUrl(data.signedUrl);
+      }
+    } catch { /* ignore */ }
+    setLoading(false);
+  }
+
+  return (
+    <div style={{
+      border: '1px solid #e2e8f0', borderRadius: 8, padding: 8,
+      display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6,
+    }}>
+      {url ? (
+        <a href={url} target="_blank" rel="noopener noreferrer" style={{ display: 'block' }}>
+          <img src={url} alt={photo.photo_type} style={{ width: '100%', maxHeight: 160, objectFit: 'cover', borderRadius: 6 }} />
+        </a>
+      ) : (
+        <button
+          onClick={loadUrl}
+          disabled={loading}
+          style={{
+            width: '100%', height: 80, border: '1px dashed #cbd5e1', borderRadius: 6,
+            background: '#f8fafc', cursor: 'pointer', fontSize: 12, color: '#64748b',
+          }}
+        >
+          {loading ? 'Loading...' : 'View Photo'}
+        </button>
+      )}
+      <span style={{ fontSize: 11, fontWeight: 600, color: '#475569' }}>
+        {PHOTO_LABELS[photo.photo_type] || photo.photo_type}
+      </span>
     </div>
   );
 }

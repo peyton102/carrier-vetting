@@ -26,6 +26,8 @@ export default function DriverCheckin() {
   const [result, setResult]   = useState(null);
   const [locError, setLocError] = useState('');
   const [retryMsg, setRetryMsg] = useState('');
+  const [photos, setPhotos]     = useState({});     // { cdl: 'done', cab_door: 'uploading', ... }
+  const [photoErr, setPhotoErr] = useState('');
 
   // Load check-in info on mount
   useEffect(() => {
@@ -90,6 +92,62 @@ export default function DriverCheckin() {
     }
   }
 
+  const PHOTO_TYPES = [
+    { key: 'cdl',           label: 'CDL (Driver License)' },
+    { key: 'cab_door',      label: 'Cab Door (DOT / MC #)' },
+    { key: 'license_plate', label: 'Tractor License Plate' },
+    { key: 'trailer',       label: 'Trailer Number' },
+  ];
+
+  async function uploadPhoto(photoType, file) {
+    setPhotoErr('');
+    setPhotos(p => ({ ...p, [photoType]: 'uploading' }));
+    try {
+      // 1. Get signed upload URL from backend
+      const urlRes = await fetch(`/api/checkin/${token}/upload`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ photoType }),
+      });
+      const urlData = await urlRes.json();
+      if (!urlRes.ok) {
+        setPhotoErr(urlData.error || 'Could not get upload URL');
+        setPhotos(p => ({ ...p, [photoType]: 'error' }));
+        return;
+      }
+
+      // 2. Upload directly to Supabase Storage via signed URL
+      const uploadRes = await fetch(urlData.signedUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'image/jpeg' },
+        body: file,
+      });
+
+      if (!uploadRes.ok) {
+        setPhotoErr('Upload failed — please try again');
+        setPhotos(p => ({ ...p, [photoType]: 'error' }));
+        return;
+      }
+
+      setPhotos(p => ({ ...p, [photoType]: 'done' }));
+    } catch {
+      setPhotoErr('Upload failed — check your connection and try again');
+      setPhotos(p => ({ ...p, [photoType]: 'error' }));
+    }
+  }
+
+  function handlePhotoCapture(photoType) {
+    return (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      if (file.size > 10 * 1024 * 1024) {
+        setPhotoErr('Photo must be under 10 MB');
+        return;
+      }
+      uploadPhoto(photoType, file);
+    };
+  }
+
   // ── Loading ────────────────────────────────────────────────────
   if (step === 'loading') {
     return (
@@ -124,6 +182,7 @@ export default function DriverCheckin() {
   // ── Done ───────────────────────────────────────────────────────
   if (step === 'done') {
     const passed = result?.status === 'passed';
+    const allPhotosDone = PHOTO_TYPES.every(pt => photos[pt.key] === 'done');
     return (
       <div style={wrap}>
         <div style={card}>
@@ -133,9 +192,7 @@ export default function DriverCheckin() {
             border: `1px solid ${passed ? '#bbf7d0' : '#fecaca'}`,
             borderRadius: 8, padding: 16, marginTop: 16, textAlign: 'center',
           }}>
-            <div style={{
-              fontSize: 40, marginBottom: 8,
-            }}>{passed ? '\u2705' : '\u274C'}</div>
+            <div style={{ fontSize: 40, marginBottom: 8 }}>{passed ? '\u2705' : '\u274C'}</div>
             <div style={{
               fontWeight: 700, fontSize: 18,
               color: passed ? '#166534' : '#991b1b', marginBottom: 8,
@@ -151,8 +208,69 @@ export default function DriverCheckin() {
               </div>
             )}
           </div>
+
+          {/* ── Photo upload section (only after passed check-in) ── */}
+          {passed && (
+            <div style={{ marginTop: 20 }}>
+              <div style={{ fontWeight: 700, fontSize: 15, color: '#0f172a', marginBottom: 12 }}>
+                Upload Photos
+              </div>
+              <div style={{
+                background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 8,
+                padding: 10, fontSize: 12, color: '#1e40af', marginBottom: 12,
+              }}>
+                Please take a clear photo of each item. Photos are securely stored and only visible to your dispatcher.
+              </div>
+
+              {photoErr && (
+                <div style={{
+                  background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 8,
+                  padding: 10, fontSize: 12, color: '#991b1b', marginBottom: 12,
+                }}>
+                  {photoErr}
+                </div>
+              )}
+
+              {PHOTO_TYPES.map(pt => (
+                <div key={pt.key} style={{
+                  display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                  padding: '10px 0', borderBottom: '1px solid #f1f5f9',
+                }}>
+                  <span style={{ fontSize: 14, color: '#334155', fontWeight: 500 }}>{pt.label}</span>
+                  {photos[pt.key] === 'done' ? (
+                    <span style={{
+                      fontSize: 12, fontWeight: 700, color: '#166534',
+                      background: '#dcfce7', padding: '3px 10px', borderRadius: 12,
+                    }}>Uploaded</span>
+                  ) : photos[pt.key] === 'uploading' ? (
+                    <span style={{ fontSize: 12, color: '#64748b' }}>Uploading...</span>
+                  ) : (
+                    <label style={{
+                      fontSize: 12, fontWeight: 700, color: '#f97316', cursor: 'pointer',
+                      background: '#fff7ed', padding: '5px 12px', borderRadius: 6,
+                      border: '1px solid #fed7aa',
+                    }}>
+                      {photos[pt.key] === 'error' ? 'Retry' : 'Take Photo'}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        style={{ display: 'none' }}
+                        onChange={handlePhotoCapture(pt.key)}
+                      />
+                    </label>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
           <div style={{ fontSize: 12, color: '#94a3b8', textAlign: 'center', marginTop: 16 }}>
-            You may close this page.
+            {allPhotosDone
+              ? 'All photos uploaded. You may close this page.'
+              : passed
+                ? 'Please upload all photos before closing this page.'
+                : 'You may close this page.'}
           </div>
         </div>
       </div>

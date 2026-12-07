@@ -157,6 +157,46 @@ router.get('/:id', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+const PHOTO_BUCKET    = 'pickup-verification-photos';
+const SIGNED_DL_SECS  = 3600; // 1 hour
+
+// ── GET /api/pickup/:id/photos/:photoId/url — signed download URL ───────────
+router.get('/:id/photos/:photoId/url', async (req, res, next) => {
+  try {
+    const tenant = req.auth.tenant;
+    const supabase = getSupabase();
+
+    // Verify verification belongs to this tenant
+    const { data: pv, error: pvErr } = await supabase
+      .from('pickup_verifications')
+      .select('id')
+      .eq('id', req.params.id)
+      .eq('tenant_slug', tenant)
+      .single();
+
+    if (pvErr || !pv) return res.status(404).json({ error: 'Verification not found' });
+
+    // Get the photo row
+    const { data: photo, error: phErr } = await supabase
+      .from('pickup_verification_photos')
+      .select('storage_path')
+      .eq('id', req.params.photoId)
+      .eq('verification_id', pv.id)
+      .single();
+
+    if (phErr || !photo) return res.status(404).json({ error: 'Photo not found' });
+
+    // Generate signed download URL
+    const { data: signed, error: signErr } = await supabase.storage
+      .from(PHOTO_BUCKET)
+      .createSignedUrl(photo.storage_path, SIGNED_DL_SECS);
+
+    if (signErr) throw signErr;
+
+    res.json({ signedUrl: signed.signedUrl });
+  } catch (e) { next(e); }
+});
+
 // ── GET /api/pickup/:id/attempts — list check-in attempts for a verification ─
 router.get('/:id/attempts', async (req, res, next) => {
   try {

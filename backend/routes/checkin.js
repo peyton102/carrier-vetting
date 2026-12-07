@@ -15,8 +15,14 @@
 
 import express from 'express';
 import { createClient } from '@supabase/supabase-js';
+import { randomUUID } from 'crypto';
 import { distanceMiles } from '../lib/geocode.js';
 import { fetchSettings } from '../lib/settings.js';
+
+const PHOTO_BUCKET   = 'pickup-verification-photos';
+const SIGNED_UPLOAD_SECS = 300;   // 5 minutes to complete the upload
+const ALLOWED_PHOTO_TYPES = new Set(['cdl', 'cab_door', 'license_plate', 'trailer']);
+const MAX_PHOTO_SIZE = 10 * 1024 * 1024; // 10 MB
 
 const router = express.Router();
 
@@ -217,6 +223,70 @@ router.post('/:token/submit', async (req, res, next) => {
       message: `You are ${distance} miles from the pickup location. Please try again when you arrive (must be within ${geofenceMiles} miles).`,
       distance,
       geofenceMiles,
+    });
+  } catch (e) { next(e); }
+});
+
+// ── POST /api/checkin/:token/upload — get a signed upload URL for a photo ────
+// Driver's browser uploads directly to Supabase Storage via the signed URL.
+// Only allowed while verification is 'pending' (photos lock on pass/fail via trigger).
+// Returns: { signedUrl, photoType, storagePath }
+router.post('/:token/upload', async (req, res, next) => {
+  try {
+    const data = await loadByToken(req.params.token, res);
+    if (!data) return;
+
+    const { photoType } = req.body;
+
+    if (!photoType || !ALLOWED_PHOTO_TYPES.has(photoType)) {
+      return res.status(400).json({
+        error: `Invalid photo type. Allowed: ${[...ALLOWED_PHOTO_TYPES].join(', ')}`,
+      });
+    }
+
+    const supabase = getSupabase();
+
+    // Check if this photo type already exists for this verification
+    const { data: existing } = await supabase
+      .from('pickup_verification_photos')
+      .select('id')
+      .eq('verification_id', data.id)
+      .eq('photo_type', photoType)
+      .maybeSingle();
+
+    if (existing) {
+      return res.status(409).json({ error: `A ${photoType} photo has already been uploaded` });
+    }
+
+    // Build storage path: {tenant}/{verification_id}/{type}_{uuid}.jpg
+    const fileId = randomUUID();
+    const storagePath = `${data.tenant_slug}/${data.id}/${photoType}_${fileId}.jpg`;
+
+    // Create signed upload URL
+    const { data: signed, error: signErr } = await supabase.storage
+      .from(PHOTO_BUCKET)
+      .createSignedUploadUrl(storagePath);
+
+    if (signErr) throw signErr;
+
+    // Pre-register the photo row (storage_path set, file not yet uploaded)
+    const { error: insertErr } = await supabase
+      .from('pickup_verification_photos')
+      .insert({
+        verification_id:   data.id,
+        photo_type:        photoType,
+        storage_path:      storagePath,
+        original_filename: `${photoType}.jpg`,
+      });
+
+    if (insertErr) throw insertErr;
+
+    res.json({
+      signedUrl:   signed.signedUrl,
+      token:       signed.token,
+      path:        signed.path,
+      photoType,
+      storagePath,
     });
   } catch (e) { next(e); }
 });
