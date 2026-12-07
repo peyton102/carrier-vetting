@@ -6,10 +6,13 @@
 //   - One completed submission per token (passed/failed is final)
 //   - Re-check-in = dispatcher creates a new verification (new token)
 //
-// Check-in result logic:
-//   - Inside geofence → 'passed'
-//   - Outside geofence → stays 'pending', attempt logged, driver told to try again
-//   - 'failed' only by dispatcher action or name mismatch flag
+// Check-in flow:
+//   1. Driver confirms location (inside geofence) → location_confirmed_at set,
+//      status stays 'pending' so photos can still be inserted.
+//   2. Driver uploads all 4 required photos (cdl, cab_door, license_plate, trailer).
+//   3. After 4th photo → auto-transition to 'passed', checkin_completed_at set.
+//   - Outside geofence → stays 'pending', attempt logged, driver told to retry.
+//   - 'failed' only by dispatcher action or name mismatch flag.
 //
 // Mounted BEFORE requireAuth in server.js.
 
@@ -20,9 +23,8 @@ import { distanceMiles } from '../lib/geocode.js';
 import { fetchSettings } from '../lib/settings.js';
 
 const PHOTO_BUCKET   = 'pickup-verification-photos';
-const SIGNED_UPLOAD_SECS = 300;   // 5 minutes to complete the upload
 const ALLOWED_PHOTO_TYPES = new Set(['cdl', 'cab_door', 'license_plate', 'trailer']);
-const MAX_PHOTO_SIZE = 10 * 1024 * 1024; // 10 MB
+const REQUIRED_PHOTO_COUNT = 4;
 
 const router = express.Router();
 
@@ -103,33 +105,84 @@ async function loadByToken(token, res) {
   return data;
 }
 
+// ── Helper: check if all 4 photos exist, auto-pass if location also confirmed ─
+async function tryAutoPass(supabase, verificationId) {
+  // Count distinct photo types
+  const { data: photos } = await supabase
+    .from('pickup_verification_photos')
+    .select('photo_type')
+    .eq('verification_id', verificationId);
+
+  const types = new Set((photos ?? []).map(p => p.photo_type));
+  if (types.size < REQUIRED_PHOTO_COUNT) return false;
+
+  // Check location is confirmed
+  const { data: pv } = await supabase
+    .from('pickup_verifications')
+    .select('location_confirmed_at, checkin_status')
+    .eq('id', verificationId)
+    .single();
+
+  if (!pv || !pv.location_confirmed_at || pv.checkin_status !== 'pending') return false;
+
+  // All conditions met — transition to passed
+  const { error } = await supabase
+    .from('pickup_verifications')
+    .update({
+      checkin_status:       'passed',
+      checkin_completed_at: new Date().toISOString(),
+    })
+    .eq('id', verificationId)
+    .eq('checkin_status', 'pending');
+
+  if (error) {
+    console.warn('[CHECKIN] Auto-pass failed:', error.message);
+    return false;
+  }
+  return true;
+}
+
 // ── GET /api/checkin/:token — driver loads the check-in page ─────────────────
-// Returns just the info the driver needs to see: their name, carrier, load ref.
-// No sensitive data (no tenant slug, no VIN, no full DB row).
 router.get('/:token', async (req, res, next) => {
   try {
     const data = await loadByToken(req.params.token, res);
-    if (!data) return; // response already sent
+    if (!data) return;
+
+    // Count uploaded photos so the UI knows which ones are done
+    const supabase = getSupabase();
+    const { data: photos } = await supabase
+      .from('pickup_verification_photos')
+      .select('photo_type')
+      .eq('verification_id', data.id);
+
+    const uploadedTypes = (photos ?? []).map(p => p.photo_type);
 
     res.json({
-      driverName:    data.driver_name,
-      carrierName:   data.carrier_name,
-      loadRef:       data.load_ref,
-      tractorUnit:   data.tractor_unit,
-      trailerNumber: data.trailer_number,
-      hasPickupAddress: !!(data.pickup_lat && data.pickup_lng),
+      driverName:          data.driver_name,
+      carrierName:         data.carrier_name,
+      loadRef:             data.load_ref,
+      tractorUnit:         data.tractor_unit,
+      trailerNumber:       data.trailer_number,
+      hasPickupAddress:    !!(data.pickup_lat && data.pickup_lng),
+      locationConfirmed:   !!data.location_confirmed_at,
+      uploadedPhotoTypes:  uploadedTypes,
     });
   } catch (e) { next(e); }
 });
 
-// ── POST /api/checkin/:token/submit — driver submits check-in ────────────────
-// Receives: { lat, lng, confirmedName }
-// Inside geofence → 'passed'. Outside → stays 'pending', attempt logged.
-// Name mismatch → flagged in attempt, stays 'pending' (dispatcher decides).
+// ── POST /api/checkin/:token/submit — driver confirms location ──────────────
+// Inside geofence → records location, sets location_confirmed_at, stays 'pending'.
+// Outside geofence → stays 'pending', attempt logged, driver told to retry.
+// If all 4 photos already uploaded → auto-transitions to 'passed'.
 router.post('/:token/submit', async (req, res, next) => {
   try {
     const data = await loadByToken(req.params.token, res);
     if (!data) return;
+
+    // If location already confirmed, don't allow re-submit
+    if (data.location_confirmed_at) {
+      return res.status(409).json({ error: 'Location already confirmed — please upload your photos' });
+    }
 
     const { lat, lng, confirmedName } = req.body;
 
@@ -182,28 +235,32 @@ router.post('/:token/submit', async (req, res, next) => {
         result:          attemptResult,
       });
 
-    // Only mark 'passed' if within geofence AND name matches
+    // Inside geofence + name matches → confirm location, stay pending for photos
     if (attemptResult === 'passed') {
       const { error: upErr } = await supabase
         .from('pickup_verifications')
         .update({
-          checkin_status:        'passed',
-          checkin_lat:           driverLat,
-          checkin_lng:           driverLng,
-          checkin_distance_mi:   distance,
+          checkin_lat:            driverLat,
+          checkin_lng:            driverLng,
+          checkin_distance_mi:    distance,
           checkin_name_confirmed: confirmedName.trim(),
-          checkin_completed_at:  new Date().toISOString(),
+          location_confirmed_at:  new Date().toISOString(),
         })
         .eq('id', data.id)
         .eq('checkin_status', 'pending');
 
       if (upErr) throw upErr;
 
+      // Check if photos were somehow already uploaded (edge case)
+      const autoPassed = await tryAutoPass(supabase, data.id);
+
       return res.json({
-        status:  'passed',
-        message: 'Check-in successful — your dispatcher has been notified',
-        distance: hasPickupCoords ? distance : null,
-        geofenceMiles: hasPickupCoords ? geofenceMiles : null,
+        status:            autoPassed ? 'passed' : 'location_confirmed',
+        message:           autoPassed
+          ? 'Check-in complete — your dispatcher has been notified'
+          : 'Location confirmed — please upload your photos to complete check-in',
+        distance:          hasPickupCoords ? distance : null,
+        geofenceMiles:     hasPickupCoords ? geofenceMiles : null,
       });
     }
 
@@ -228,9 +285,8 @@ router.post('/:token/submit', async (req, res, next) => {
 });
 
 // ── POST /api/checkin/:token/upload — get a signed upload URL for a photo ────
-// Driver's browser uploads directly to Supabase Storage via the signed URL.
-// Only allowed while verification is 'pending' (photos lock on pass/fail via trigger).
-// Returns: { signedUrl, photoType, storagePath }
+// Only allowed while status is 'pending'. After upload, checks if all 4 photos
+// are present + location confirmed → auto-transitions to 'passed'.
 router.post('/:token/upload', async (req, res, next) => {
   try {
     const data = await loadByToken(req.params.token, res);
@@ -287,6 +343,36 @@ router.post('/:token/upload', async (req, res, next) => {
       path:        signed.path,
       photoType,
       storagePath,
+    });
+  } catch (e) { next(e); }
+});
+
+// ── POST /api/checkin/:token/complete — called after each photo upload ───────
+// Checks if all 4 photos are present + location confirmed → auto-pass.
+// The frontend calls this after a successful Storage upload to trigger the check.
+router.post('/:token/complete', async (req, res, next) => {
+  try {
+    const data = await loadByToken(req.params.token, res);
+    if (!data) return;
+
+    const supabase = getSupabase();
+    const passed = await tryAutoPass(supabase, data.id);
+
+    // Count current photos
+    const { data: photos } = await supabase
+      .from('pickup_verification_photos')
+      .select('photo_type')
+      .eq('verification_id', data.id);
+    const uploaded = (photos ?? []).map(p => p.photo_type);
+
+    res.json({
+      status:              passed ? 'passed' : 'pending',
+      uploadedPhotoTypes:  uploaded,
+      locationConfirmed:   !!data.location_confirmed_at,
+      allPhotosUploaded:   uploaded.length >= REQUIRED_PHOTO_COUNT,
+      message:             passed
+        ? 'Check-in complete — your dispatcher has been notified'
+        : `${REQUIRED_PHOTO_COUNT - uploaded.length} photo(s) remaining`,
     });
   } catch (e) { next(e); }
 });

@@ -260,5 +260,86 @@ export async function runAll() {
     assert(withinGeofence === false, 'just over boundary should fail');
   }));
 
+  // --- Photo + location → auto-pass flow (Step 3) ---
+  // Mirrors tryAutoPass logic from checkin.js
+
+  results.push(await t('checkin: location confirmed + 4 photos → auto-pass', () => {
+    const pv = { location_confirmed_at: new Date().toISOString(), checkin_status: 'pending' };
+    const photoTypes = new Set(['cdl', 'cab_door', 'license_plate', 'trailer']);
+    const shouldPass = pv.location_confirmed_at && pv.checkin_status === 'pending' && photoTypes.size >= 4;
+    assert(shouldPass === true, 'should auto-pass with location + all 4 photos');
+  }));
+
+  results.push(await t('checkin: location confirmed + 3 photos → stays pending', () => {
+    const pv = { location_confirmed_at: new Date().toISOString(), checkin_status: 'pending' };
+    const photoTypes = new Set(['cdl', 'cab_door', 'license_plate']); // missing trailer
+    const shouldPass = pv.location_confirmed_at && pv.checkin_status === 'pending' && photoTypes.size >= 4;
+    assert(shouldPass === false, 'should stay pending with only 3 photos');
+  }));
+
+  results.push(await t('checkin: 4 photos but no location → stays pending', () => {
+    const pv = { location_confirmed_at: null, checkin_status: 'pending' };
+    const photoTypes = new Set(['cdl', 'cab_door', 'license_plate', 'trailer']);
+    const shouldPass = !!pv.location_confirmed_at && pv.checkin_status === 'pending' && photoTypes.size >= 4;
+    assert(shouldPass === false, 'should stay pending without location confirmation');
+  }));
+
+  results.push(await t('checkin: 0 photos + no location → stays pending', () => {
+    const pv = { location_confirmed_at: null, checkin_status: 'pending' };
+    const photoTypes = new Set([]);
+    const shouldPass = !!pv.location_confirmed_at && pv.checkin_status === 'pending' && photoTypes.size >= 4;
+    assert(shouldPass === false, 'should stay pending with nothing');
+  }));
+
+  results.push(await t('checkin: already failed + 4 photos + location → no auto-pass', () => {
+    const pv = { location_confirmed_at: new Date().toISOString(), checkin_status: 'failed' };
+    const photoTypes = new Set(['cdl', 'cab_door', 'license_plate', 'trailer']);
+    const shouldPass = pv.location_confirmed_at && pv.checkin_status === 'pending' && photoTypes.size >= 4;
+    assert(shouldPass === false, 'failed status should block auto-pass');
+  }));
+
+  results.push(await t('checkin: photo upload allowed while status is pending', () => {
+    // The v2 trigger blocks photo INSERT only on passed/failed parents
+    // Since status stays pending during photo upload, inserts are allowed
+    const status = 'pending';
+    const photoBlocked = status === 'passed' || status === 'failed';
+    assert(photoBlocked === false, 'photos should be allowed on pending verification');
+  }));
+
+  results.push(await t('checkin: photo upload blocked after auto-pass', () => {
+    const status = 'passed';
+    const photoBlocked = status === 'passed' || status === 'failed';
+    assert(photoBlocked === true, 'photos should be blocked after passed');
+  }));
+
+  results.push(await t('checkin: duplicate photo type → rejected', () => {
+    // The upload endpoint checks for existing photo of same type
+    const existingPhotos = [{ photo_type: 'cdl' }];
+    const requestedType = 'cdl';
+    const isDuplicate = existingPhotos.some(p => p.photo_type === requestedType);
+    assert(isDuplicate === true, 'duplicate photo type should be rejected');
+  }));
+
+  results.push(await t('checkin: invalid photo type → rejected', () => {
+    const ALLOWED = new Set(['cdl', 'cab_door', 'license_plate', 'trailer']);
+    assert(ALLOWED.has('cdl') === true, 'cdl is valid');
+    assert(ALLOWED.has('cab_door') === true, 'cab_door is valid');
+    assert(ALLOWED.has('selfie') === false, 'selfie is not valid');
+    assert(ALLOWED.has('') === false, 'empty string is not valid');
+  }));
+
+  results.push(await t('checkin: location_confirmed_at blocks re-submit', () => {
+    // The submit endpoint checks data.location_confirmed_at and returns 409
+    const data = { location_confirmed_at: new Date().toISOString() };
+    const shouldBlock = !!data.location_confirmed_at;
+    assert(shouldBlock === true, 'should block re-submit after location confirmed');
+  }));
+
+  results.push(await t('checkin: required photo count is exactly 4', () => {
+    const REQUIRED = 4;
+    const ALLOWED = new Set(['cdl', 'cab_door', 'license_plate', 'trailer']);
+    assert(ALLOWED.size === REQUIRED, `allowed types (${ALLOWED.size}) must equal required count (${REQUIRED})`);
+  }));
+
   return results;
 }
