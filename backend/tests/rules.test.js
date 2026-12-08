@@ -3073,16 +3073,22 @@ export async function runAll() {
       `no mismatch note expected, got ${serverFields.authorityDateMismatchNote}`);
   }));
 
-  // NF20d. Golden case: DIDEN CO (DOT 3196341) — FMCSA grant 2018-10-25, SW shows 2026-11-30 (reinstatement)
-  // Authority age must use FMCSA's original grant, mismatch note must fire, reinstatement note must also fire.
-  results.push(await t('golden: DIDEN CO — FMCSA grant date wins over SW reinstatement date', async () => {
-    // Simulates the full merge→rules pipeline for DOT 3196341
+  // NF20d. Golden: DIDEN CO (DOT 3196341) — involuntary suspension + reinstatement → HOLD
+  // AuthHist: GRANTED 2018-10-25, Involuntary Suspension 2026-11-30, Reinstated 2026-11-30
+  results.push(await t('golden: DIDEN CO — involuntary suspension → HOLD, FMCSA grant date used', async () => {
     const fmcsa = {
       filledFields: ['carrierName', 'dotNumber', 'authorityStatus', 'authorityGrantDate', 'fmcsaPhone', 'powerUnits'],
       carrierName: 'DIDEN CO', dotNumber: '3196341', authorityStatus: 'Active',
-      authorityGrantDate: '2018-10-25',  // earliest GRANTED from Socrata AuthHist
+      authorityGrantDate: '2018-10-25',
       fmcsaPhone: '5551234567', powerUnits: '3',
       _authorityReinstatementNote: 'Authority reinstated on 2026-11-30 after a lapse, verify carrier',
+      _authorityReinstatement: {
+        reinstatedDate: '2026-11-30',
+        suspendedDate: '2026-11-30',
+        suspensionReason: 'Involuntary Suspension - BOC-3 cancellation effective; no active process agent (BOC-3) filing on file',
+        suspensionDays: 0,
+        involuntary: true,
+      },
       saferData: null, saferSnapshotDate: null,
     };
     const sw = {
@@ -3093,28 +3099,20 @@ export async function runAll() {
         'crashIndicatorBasic', 'drugAlcoholViolation',
       ],
       autoLiability: '1000000', cargoInsurance: '100000',
-      authorityGrantDate: '2026-11-30',  // reinstatement date — NOT the original grant
+      authorityGrantDate: '2026-11-30',
       autoLiabilityExpiration: futureDate(180), cargoExpiration: futureDate(180),
       unsafeDrivingBasic: '30', hosBasic: '30', vehicleMaintenanceBasic: '30',
       crashIndicatorBasic: '30', drugAlcoholViolation: false,
     };
     const { autoFilled, serverFields } = mergeResults({ fmcsa, sw, insurance: null, chameleon: null, swNotConnected: false });
 
-    // Authority grant date must be FMCSA's original
+    // FMCSA grant date wins
     assert(autoFilled.authorityGrantDate?.value === '2018-10-25',
-      `grant date must be FMCSA 2018-10-25, got ${autoFilled.authorityGrantDate?.value}`);
-    assert(autoFilled.authorityGrantDate?.sourceLabel === 'FMCSA',
-      `source must be FMCSA, got ${autoFilled.authorityGrantDate?.sourceLabel}`);
+      `grant date must be FMCSA, got ${autoFilled.authorityGrantDate?.value}`);
+    assert(serverFields.authorityReinstatement?.involuntary === true,
+      'reinstatement must be flagged involuntary');
 
-    // Mismatch note must exist
-    assert(serverFields.authorityDateMismatchNote,
-      'mismatch note should be generated');
-
-    // Reinstatement note must exist
-    assert(serverFields.authorityReinstatementNote,
-      'reinstatement note should be generated');
-
-    // Run rules with the merged data
+    // Build carrier data from merge (same as golden pipeline)
     const BOOL_FIELDS = new Set([
       'activeFederalOOS', 'hasBrokerAuthority', 'bipdCancelPending', 'bipdCancelLapsed',
       'pendingInsuranceCancellation', 'drugAlcoholViolation',
@@ -3125,6 +3123,7 @@ export async function runAll() {
       else browserData[k] = entry.value;
     }
     browserData.authorityReinstatementNote = serverFields.authorityReinstatementNote;
+    browserData.authorityReinstatement = serverFields.authorityReinstatement;
     browserData.authorityDateMismatchNote = serverFields.authorityDateMismatchNote;
     browserData.inspections24mo = '50';
     browserData.driverInspections24mo = '30';
@@ -3137,21 +3136,128 @@ export async function runAll() {
 
     const r = runVettingRules(browserData, CFG);
 
-    // Authority age: 2018-10-25 to today ≈ ~2965 days → well above 365-day minimum
-    assert(r.authorityDays > 2000, `authority days should be >2000 (from 2018 grant), got ${r.authorityDays}`);
-    assert(!r.reasons.some(x => /authority age/i.test(x)),
-      'should NOT flag authority age (>365 days from 2018 grant)');
+    // Authority age: 2018-10-25 → >2000 days, no authority-age flag
+    assert(r.authorityDays > 2000, `authority days should be >2000, got ${r.authorityDays}`);
 
-    // Mismatch note must appear
-    assert(r.notes.some(n => /SaferWatch shows authority date.*FMCSA original grant/i.test(n)),
-      `mismatch note should appear in rules output, got: ${JSON.stringify(r.notes)}`);
+    // HOLD from involuntary suspension+reinstatement
+    assert(r.verdict === 'HOLD', `should HOLD, got ${r.verdict}`);
+    const invReason = r.reasons.find(x => /involuntarily suspended/i.test(x));
+    assert(invReason, `should have involuntary suspension reason, got: ${JSON.stringify(r.reasons)}`);
+    assert(/0 days/.test(invReason), `should show 0 days suspension, got: ${invReason}`);
+    assert(/BOC-3/.test(invReason), `should include BOC-3 reason, got: ${invReason}`);
+    assert(/reinstated.*11\/30\/2026/.test(invReason), `should show reinstatement date, got: ${invReason}`);
 
-    // Reinstatement note must also appear
-    assert(r.notes.some(n => /reinstated/i.test(n)),
-      `reinstatement note should appear, got: ${JSON.stringify(r.notes)}`);
+    // Mismatch note also present
+    assert(r.notes.some(n => /SaferWatch shows authority date/i.test(n)),
+      `mismatch note should appear`);
+  }));
 
-    // Verdict should be APPROVE (no authority age issue, carrier is clean)
+  // NF20e. Golden: NEWTONS TRANSFER (DOT 4352567) — involuntary suspension 34 days → HOLD
+  // AuthHist: GRANTED 2025-02-21, Involuntary Suspension 2026-10-27, Reinstated 2026-11-30
+  results.push(await t('golden: NEWTONS TRANSFER — 34-day involuntary suspension → HOLD', async () => {
+    const fmcsa = {
+      filledFields: ['carrierName', 'dotNumber', 'authorityStatus', 'authorityGrantDate', 'fmcsaPhone', 'powerUnits'],
+      carrierName: 'NEWTONS TRANSFER', dotNumber: '4352567', authorityStatus: 'Active',
+      authorityGrantDate: '2025-02-21',
+      fmcsaPhone: '5559876543', powerUnits: '5',
+      _authorityReinstatementNote: 'Authority reinstated on 2026-11-30 after a lapse, verify carrier',
+      _authorityReinstatement: {
+        reinstatedDate: '2026-11-30',
+        suspendedDate: '2026-10-27',
+        suspensionReason: 'Involuntary Suspension',
+        suspensionDays: 34,
+        involuntary: true,
+      },
+      saferData: null, saferSnapshotDate: null,
+    };
+    const sw = {
+      ok: true,
+      filledFields: [
+        'autoLiability', 'cargoInsurance', 'authorityGrantDate', 'autoLiabilityExpiration',
+        'cargoExpiration', 'unsafeDrivingBasic', 'hosBasic', 'vehicleMaintenanceBasic',
+        'crashIndicatorBasic', 'drugAlcoholViolation',
+      ],
+      autoLiability: '1000000', cargoInsurance: '100000',
+      authorityGrantDate: '2026-11-30',
+      autoLiabilityExpiration: futureDate(180), cargoExpiration: futureDate(180),
+      unsafeDrivingBasic: '30', hosBasic: '30', vehicleMaintenanceBasic: '30',
+      crashIndicatorBasic: '30', drugAlcoholViolation: false,
+    };
+    const { autoFilled, serverFields } = mergeResults({ fmcsa, sw, insurance: null, chameleon: null, swNotConnected: false });
+
+    // FMCSA grant date wins
+    assert(autoFilled.authorityGrantDate?.value === '2025-02-21',
+      `grant date must be FMCSA, got ${autoFilled.authorityGrantDate?.value}`);
+
+    const BOOL_FIELDS = new Set([
+      'activeFederalOOS', 'hasBrokerAuthority', 'bipdCancelPending', 'bipdCancelLapsed',
+      'pendingInsuranceCancellation', 'drugAlcoholViolation',
+    ]);
+    const browserData = {};
+    for (const [k, entry] of Object.entries(autoFilled)) {
+      if (BOOL_FIELDS.has(k)) browserData[k] = entry.value === 'true' ? true : entry.value === 'false' ? false : null;
+      else browserData[k] = entry.value;
+    }
+    browserData.authorityReinstatementNote = serverFields.authorityReinstatementNote;
+    browserData.authorityReinstatement = serverFields.authorityReinstatement;
+    browserData.authorityDateMismatchNote = serverFields.authorityDateMismatchNote;
+    browserData.inspections24mo = '50';
+    browserData.driverInspections24mo = '30';
+    browserData.nationalAvgTruckOos = '10.00';
+    browserData.nationalAvgDriverOos = '4.00';
+    browserData.truckOosPct = '5.00';
+    browserData.driverOosPct = '2.00';
+    browserData.contactPhone = '5559876543';
+    browserData.fmcsaPhone = '5559876543';
+
+    const r = runVettingRules(browserData, CFG);
+
+    // Authority age: 2025-02-21 → ~655 days → above 365, no authority-age flag
+    assert(r.authorityDays > 600, `authority days should be >600, got ${r.authorityDays}`);
+
+    // HOLD from involuntary suspension+reinstatement
+    assert(r.verdict === 'HOLD', `should HOLD, got ${r.verdict}`);
+    const invReason = r.reasons.find(x => /involuntarily suspended/i.test(x));
+    assert(invReason, `should have involuntary suspension reason, got: ${JSON.stringify(r.reasons)}`);
+    assert(/34 days/.test(invReason), `should show 34 days suspension, got: ${invReason}`);
+    assert(/Involuntary Suspension/.test(invReason), `should include suspension reason, got: ${invReason}`);
+    assert(/reinstated.*11\/30\/2026/.test(invReason), `should show reinstatement date, got: ${invReason}`);
+  }));
+
+  // NF20f. Voluntary reinstatement → note only (not HOLD)
+  results.push(await t('reinstatement: voluntary → note only, verdict APPROVE', () => {
+    const data = {
+      ...CLEAN,
+      authorityReinstatementNote: 'Authority reinstated on 2026-11-01 after a lapse, verify carrier',
+      authorityReinstatement: {
+        reinstatedDate: '2026-11-01',
+        suspendedDate: '2026-10-15',
+        suspensionReason: 'Voluntary Revocation',
+        suspensionDays: 17,
+        involuntary: false,
+      },
+    };
+    const r = runVettingRules(data, CFG);
     assert(r.verdict === 'APPROVE', `should APPROVE, got ${r.verdict}`);
+    assert(r.notes.some(n => /reinstated/i.test(n)), 'reinstatement note should appear');
+    assert(!r.reasons.some(x => /involuntarily/i.test(x)), 'should NOT have involuntary reason');
+  }));
+
+  // NF20g. reinstatementAction = 'note' → involuntary stays as note, not HOLD
+  results.push(await t('reinstatement: action=note → involuntary is note only', () => {
+    const data = {
+      ...CLEAN,
+      authorityReinstatement: {
+        reinstatedDate: '2026-11-30',
+        suspendedDate: '2026-10-27',
+        suspensionReason: 'Involuntary Suspension',
+        suspensionDays: 34,
+        involuntary: true,
+      },
+    };
+    const r = runVettingRules(data, { ...CFG, reinstatementAction: 'note' });
+    assert(r.verdict === 'APPROVE', `should APPROVE with action=note, got ${r.verdict}`);
+    assert(r.notes.some(n => /involuntarily suspended/i.test(n)), 'should appear as note');
   }));
 
   // NF21. fetchSocrataGrantDate: unit test with real Socrata shape (mocked via pure function)

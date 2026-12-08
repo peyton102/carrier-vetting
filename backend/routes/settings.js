@@ -58,6 +58,7 @@ router.put('/', async (req, res, next) => {
       pickup_checkin_expiry_hours:               clamp(b.pickupCheckinExpiryHours, D.pickupCheckinExpiryHours, 1, 168),
       mcs150_change_days:                        clamp(b.mcs150ChangeDays, D.mcs150ChangeDays, 1, 365),
       mcs150_change_action:                      oneOf(b.mcs150ChangeAction, D.mcs150ChangeAction, ['hold', 'note', 'off']),
+      reinstatement_action:                      oneOf(b.reinstatementAction, D.reinstatementAction, ['hold', 'note']),
       updated_at:                                new Date().toISOString(),
     };
 

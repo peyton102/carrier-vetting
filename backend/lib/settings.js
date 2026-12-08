@@ -52,6 +52,8 @@ export function rowToCfg(row) {
     // MCS-150 contact change
     mcs150ChangeDays:                       row.mcs150_change_days,
     mcs150ChangeAction:                     row.mcs150_change_action,
+    // Authority reinstatement
+    reinstatementAction:                    row.reinstatement_action,
   };
 }
 

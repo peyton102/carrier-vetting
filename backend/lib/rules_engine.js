@@ -73,6 +73,10 @@ export const DEFAULT_SETTINGS = {
   // ── MCS-150 contact change lookback ─────────────────────────────────────
   mcs150ChangeDays:   60,
   mcs150ChangeAction: 'hold',   // 'hold' | 'note' | 'off'
+  // ── Authority reinstatement ───────────────────────────────────────────
+  // Involuntary suspension → reinstatement within 90 days.
+  // 'hold' = YELLOW (manager override), 'note' = informational only.
+  reinstatementAction: 'hold',
 };
 
 // Format an ISO date (YYYY-MM-DD) as MM/DD/YYYY for display in reason strings.
@@ -256,7 +260,20 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
   for (const src of srcFails) {
     notes.push(`${src} was unavailable during lookup — ${src}-sourced fields were not reviewed`);
   }
-  if (d.authorityReinstatementNote) {
+  // Authority reinstatement — involuntary suspension → HOLD (configurable)
+  if (d.authorityReinstatement?.reinstatedDate) {
+    const r = d.authorityReinstatement;
+    const action = cfg.reinstatementAction || 'hold';
+    if (r.involuntary && r.suspendedDate) {
+      const daysStr = r.suspensionDays != null ? ` (${r.suspensionDays} day${r.suspensionDays === 1 ? '' : 's'})` : '';
+      const msg = `Authority involuntarily suspended ${fmtDate(r.suspendedDate)} (${r.suspensionReason})${daysStr} and reinstated ${fmtDate(r.reinstatedDate)} — verify before booking`;
+      if (action === 'hold') yellow.push(msg);
+      else notes.push(msg);
+    } else if (d.authorityReinstatementNote) {
+      // Voluntary or unknown — always informational note
+      notes.push(d.authorityReinstatementNote);
+    }
+  } else if (d.authorityReinstatementNote) {
     notes.push(d.authorityReinstatementNote);
   }
   if (d.authorityDateMismatchNote) {

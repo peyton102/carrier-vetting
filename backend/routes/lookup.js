@@ -160,6 +160,9 @@ router.post('/', requireActive, async (req, res, next) => {
       if (socrata.reinstatementNote) {
         fmcsa._authorityReinstatementNote = socrata.reinstatementNote;
       }
+      if (socrata.reinstatement) {
+        fmcsa._authorityReinstatement = socrata.reinstatement;
+      }
     }
 
     // ── 2c. SMS BASIC estimates (from pre-computed sms_basic_estimates table) ──

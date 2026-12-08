@@ -329,9 +329,12 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
   serverFields.sourceErrors      = fmcsa?.sourceErrors ?? {};
   // Flag when national averages came from cache instead of live SAFER HTML.
   serverFields.nationalAvgOosCached = !!(fmcsa?.nationalAvgOosCached);
-  // Authority reinstatement note from Socrata AuthHist (set by lookup.js fallback).
+  // Authority reinstatement from Socrata AuthHist (set by lookup.js).
   if (fmcsa?._authorityReinstatementNote) {
     serverFields.authorityReinstatementNote = fmcsa._authorityReinstatementNote;
+  }
+  if (fmcsa?._authorityReinstatement) {
+    serverFields.authorityReinstatement = fmcsa._authorityReinstatement;
   }
 
   // ── Authority grant date: always labeled FMCSA when from Socrata ──────────
@@ -658,7 +661,7 @@ export function applyToSubmission(savedLookup, browserBody) {
                    'driverInspections24mo','_basicSufficiency',
                    'insuranceHistoryNotReviewed','insuranceHistoryIncomplete','sourceErrors','lookupSourceFailures',
                    'nationalAvgOosCached','swNotConnected','authorityReinstatementNote',
-                   'authorityDateMismatchNote',
+                   'authorityReinstatement','authorityDateMismatchNote',
                    'smsIsEstimated','smsDatasetAsOf','smsInformationalBasics',
                    'insuranceNoSocrataRows']) {
     if (serverFields[f] !== undefined) data[f] = serverFields[f];

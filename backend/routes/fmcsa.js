@@ -640,21 +640,50 @@ export async function fetchSocrataGrantDate(dot) {
       if (d) grantDate = d.toISOString().slice(0, 10);
     }
 
-    // Check for reinstatement in the last 90 days
-    let reinstatementNote = null;
+    // Check for reinstatement in the last 90 days.
+    // If preceded by an involuntary suspension, return structured data so the
+    // rules engine can HOLD (configurable) instead of just noting it.
+    let reinstatement = null;
     const now = new Date();
     const cutoff = new Date(now.getTime() - 90 * 86_400_000);
     for (const row of carrierRows) {
       if ((row.reason ?? '').toUpperCase() !== 'REINSTATED') continue;
-      const d = parseYmd(row.status_change_date);
-      if (d && d >= cutoff) {
-        const dateStr = d.toISOString().slice(0, 10);
-        reinstatementNote = `Authority reinstated on ${dateStr} after a lapse, verify carrier`;
-        break;  // only need the first (earliest in sorted order)
+      const rDate = parseYmd(row.status_change_date);
+      if (!rDate || rDate < cutoff) continue;
+
+      const reinstatedDate = rDate.toISOString().slice(0, 10);
+
+      // Scan backwards for the preceding suspension/revocation
+      let suspendedDate = null;
+      let suspensionReason = null;
+      let involuntary = false;
+      for (const prior of [...carrierRows].reverse()) {
+        const pDate = parseYmd(prior.status_change_date);
+        if (!pDate || pDate > rDate) continue;
+        const pReason = (prior.reason ?? '').toLowerCase();
+        const pStatus = (prior.op_auth_status ?? '').toLowerCase();
+        if (pStatus === 'inactive' && pReason !== 'granted' && pReason !== 'reinstated') {
+          suspendedDate = pDate.toISOString().slice(0, 10);
+          suspensionReason = prior.reason ?? 'Unknown';
+          involuntary = pReason.includes('involuntary');
+          break;
+        }
       }
+
+      const suspensionDays = suspendedDate
+        ? Math.round((rDate.getTime() - new Date(suspendedDate).getTime()) / 86_400_000)
+        : null;
+
+      reinstatement = { reinstatedDate, suspendedDate, suspensionReason, suspensionDays, involuntary };
+      break;
     }
 
-    return { date: grantDate, error: null, reinstatementNote };
+    // Backward-compat: generate a simple note string for voluntary reinstatements
+    const reinstatementNote = reinstatement
+      ? `Authority reinstated on ${reinstatement.reinstatedDate} after a lapse, verify carrier`
+      : null;
+
+    return { date: grantDate, error: null, reinstatementNote, reinstatement };
   } catch (e) {
     const isTimeout = e?.name === 'TimeoutError' || e?.name === 'AbortError';
     const reason    = isTimeout ? 'Socrata timeout' : e.message;
