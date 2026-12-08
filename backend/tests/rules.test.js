@@ -3260,6 +3260,78 @@ export async function runAll() {
     assert(r.notes.some(n => /involuntarily suspended/i.test(n)), 'should appear as note');
   }));
 
+  // NF20h. Census fallback: live fails + cache has email → fmcsaEmailNotReviewed=false
+  results.push(await t('mergeResults: census fallback from cache → email not-reviewed cleared', () => {
+    const fmcsa = {
+      filledFields: ['carrierName', 'dotNumber'],
+      carrierName: 'Census Fallback LLC', dotNumber: '7777771',
+      saferData: null, saferSnapshotDate: null,
+    };
+    const chameleon = {
+      notReviewed: true,
+      timedOut: true,
+      censusCachedAt: '2026-12-07T10:00:00.000Z',
+      fmcsaRegisteredEmail: 'dispatch@censusfallback.com',
+      fmcsaRegisteredPhone: '(555) 123-4567',
+      fmcsaRegisteredAddress: '123 Main St, Springfield, IL',
+    };
+    const { autoFilled, merged, serverFields } = mergeResults({ fmcsa, sw: null, insurance: null, chameleon, swNotConnected: true });
+    assert(merged.fmcsaChameleonNotReviewed === true,
+      'chameleon matches should still be not-reviewed');
+    assert(merged.fmcsaEmailNotReviewed === false,
+      `fmcsaEmailNotReviewed should be false (cached), got ${merged.fmcsaEmailNotReviewed}`);
+    assert(autoFilled.fmcsaRegisteredEmail?.value === 'dispatch@censusfallback.com',
+      `should use cached email, got ${JSON.stringify(autoFilled.fmcsaRegisteredEmail)}`);
+    assert(serverFields.censusCachedAt === '2026-12-07T10:00:00.000Z',
+      `censusCachedAt should be set, got ${serverFields.censusCachedAt}`);
+  }));
+
+  // NF20i. Census fallback: live fails + no cache → fmcsaEmailNotReviewed=true (HOLD)
+  results.push(await t('mergeResults: census fail, no cache → email not-reviewed stays true', () => {
+    const fmcsa = {
+      filledFields: ['carrierName', 'dotNumber'],
+      carrierName: 'No Cache LLC', dotNumber: '7777772',
+      saferData: null, saferSnapshotDate: null,
+    };
+    const chameleon = {
+      notReviewed: true,
+      timedOut: true,
+      // No censusCachedAt, no fmcsaRegisteredEmail → full not-reviewed
+    };
+    const { merged } = mergeResults({ fmcsa, sw: null, insurance: null, chameleon, swNotConnected: true });
+    assert(merged.fmcsaChameleonNotReviewed === true,
+      'chameleon should be not-reviewed');
+    assert(merged.fmcsaEmailNotReviewed === true,
+      `fmcsaEmailNotReviewed should be true (no cache), got ${merged.fmcsaEmailNotReviewed}`);
+  }));
+
+  // NF20j. Census fallback: live works → no censusCachedAt, email reviewed normally
+  results.push(await t('mergeResults: live census success → normal email review', () => {
+    const fmcsa = {
+      filledFields: ['carrierName', 'dotNumber'],
+      carrierName: 'Live Census LLC', dotNumber: '7777773',
+      saferData: null, saferSnapshotDate: null,
+    };
+    const chameleon = {
+      notReviewed: false,
+      matches: [],
+      fmcsaRegisteredEmail: 'dispatch@livecensus.com',
+      fmcsaRegisteredPhone: '(555) 999-0000',
+      fmcsaRegisteredAddress: '456 Oak Ave, Chicago, IL',
+      enforcementTablesLoadedAt: '2026-12-07T00:00:00.000Z',
+      contactChange: null,
+    };
+    const { autoFilled, merged, serverFields } = mergeResults({ fmcsa, sw: null, insurance: null, chameleon, swNotConnected: true });
+    assert(merged.fmcsaChameleonNotReviewed === false,
+      'chameleon should be reviewed');
+    assert(merged.fmcsaEmailNotReviewed === false,
+      `fmcsaEmailNotReviewed should be false (live), got ${merged.fmcsaEmailNotReviewed}`);
+    assert(autoFilled.fmcsaRegisteredEmail?.value === 'dispatch@livecensus.com',
+      `should use live email, got ${JSON.stringify(autoFilled.fmcsaRegisteredEmail)}`);
+    assert(serverFields.censusCachedAt === undefined,
+      `censusCachedAt should not be set on live success`);
+  }));
+
   // NF21. fetchSocrataGrantDate: unit test with real Socrata shape (mocked via pure function)
   results.push(await t('fetchSocrataGrantDate: function exists and is exported', () => {
     assert(typeof fetchSocrataGrantDate === 'function',

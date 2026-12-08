@@ -500,8 +500,14 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
   // ── Chameleon ──────────────────────────────────────────────────────────────
   if (chameleon) {
     const notReviewed = !!(chameleon.notReviewed);
+    // Census fallback: if chameleon failed but returned cached census data
+    // (censusCachedAt + fmcsaRegisteredEmail), the email is still valid for
+    // identity checks — only chameleon matches are stale.
+    const hasCensusFallback = !!(chameleon.censusCachedAt && chameleon.fmcsaRegisteredEmail != null);
+    const emailNotReviewed  = notReviewed && !hasCensusFallback;
+
     setScalar('fmcsaChameleonNotReviewed', notReviewed,                 'chameleon', 'FMCSA');
-    setScalar('fmcsaEmailNotReviewed',     notReviewed,                 'chameleon', 'FMCSA');
+    setScalar('fmcsaEmailNotReviewed',     emailNotReviewed,            'chameleon', 'FMCSA');
     setScalar('fmcsaChameleonTimedOut',    !!(chameleon.timedOut),      'chameleon', 'FMCSA');
     if (!notReviewed) {
       setComplex('fmcsaChameleonMatches', chameleon.matches ?? []);
@@ -520,6 +526,16 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
         if (hasActiveOOS) {
           setScalar('activeFederalOOS', true, 'chameleon', 'FMCSA enforcement DB');
         }
+      }
+    } else if (hasCensusFallback) {
+      // Chameleon matches are stale but census email is from cache — use it
+      const cachedDate = new Date(chameleon.censusCachedAt).toLocaleDateString('en-US');
+      const sourceLabel = `FMCSA census as of ${cachedDate}`;
+      setScalar('fmcsaRegisteredEmail', chameleon.fmcsaRegisteredEmail, 'chameleon', sourceLabel);
+      setComplex('fmcsaChameleonMatches', null);
+      setComplex('fmcsaContactChange', null);
+      if (chameleon.censusCachedAt) {
+        serverFields.censusCachedAt = chameleon.censusCachedAt;
       }
     } else {
       setComplex('fmcsaChameleonMatches', null);

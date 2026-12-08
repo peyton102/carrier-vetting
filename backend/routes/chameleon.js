@@ -41,7 +41,7 @@ const SHARED_SERVICE_THRESHOLD = 5;  // >5 sharing same value → shared service
 
 // Increment when the cache result shape changes (new fields added/removed) so stale
 // cache entries are automatically invalidated rather than served with missing fields.
-const CACHE_VERSION = '3';
+const CACHE_VERSION = '4';
 
 function ms(start) { return `${Date.now() - start}ms`; }
 
@@ -445,12 +445,25 @@ async function _chameleonCore(dot, tenantSlug, supabase, cfg) {
     // 1. Fetch carrier's own CC row to get contact fields.
     // dot_number is a Number column in Socrata — no quotes; string-quoted equality
     // causes a full-table type-converting scan (~6s vs ~200ms with numeric literal).
-    const selfRows = await sq(CC_DS,
-      `dot_number=${dot}`,
-      'dot_number,legal_name,phone,email_address,company_officer_1,company_officer_2,phy_street,phy_city,phy_state,safety_rating,mcs150_date',
-      1,
-      `self CC row`
-    );
+    // One extra retry with 3s backoff before giving up — reduces census-unreachable HOLDs.
+    let selfRows;
+    try {
+      selfRows = await sq(CC_DS,
+        `dot_number=${dot}`,
+        'dot_number,legal_name,phone,email_address,company_officer_1,company_officer_2,phy_street,phy_city,phy_state,safety_rating,mcs150_date',
+        1,
+        `self CC row`
+      );
+    } catch (firstErr) {
+      console.log(`[CHAMELEON] DOT ${dot}: census CC row first attempt failed (${firstErr.message}), retrying in 3s`);
+      await sleep(3_000);
+      selfRows = await sq(CC_DS,
+        `dot_number=${dot}`,
+        'dot_number,legal_name,phone,email_address,company_officer_1,company_officer_2,phy_street,phy_city,phy_state,safety_rating,mcs150_date',
+        1,
+        `self CC row (retry)`
+      );
+    }
     if (!selfRows.length) return { notReviewed: false, matches: [], fmcsaRegisteredEmail: null };
     const self = selfRows[0];
 
@@ -577,20 +590,40 @@ async function _chameleonCore(dot, tenantSlug, supabase, cfg) {
     const pulledAt = new Date().toISOString();
     console.log(`[TIMING][CHAM] DOT ${dot}: /chameleon total: ${ms(tTotal)} — ${searches.length} searches, ${matches.length} matches`);
     // Cache only complete successful results — never cache notReviewed or errors
-    const fmcsaRegisteredEmail = self.email_address || null;
+    const fmcsaRegisteredEmail   = self.email_address || null;
+    const fmcsaRegisteredPhone   = self.phone || null;
+    const fmcsaRegisteredAddress = (self.phy_street && self.phy_city && self.phy_state)
+      ? `${self.phy_street}, ${self.phy_city}, ${self.phy_state}` : null;
     supabase.from('chameleon_cache')
       .upsert({ dot_number: dot, pulled_at: pulledAt,
-                result: { cacheVersion: CACHE_VERSION, notReviewed: false, matches, selfEnforcement, enforcementTablesLoadedAt, fmcsaRegisteredEmail, contactChange } },
+                result: { cacheVersion: CACHE_VERSION, notReviewed: false, matches, selfEnforcement, enforcementTablesLoadedAt, fmcsaRegisteredEmail, fmcsaRegisteredPhone, fmcsaRegisteredAddress, contactChange } },
                { onConflict: 'dot_number' })
       .then(({ error }) => { if (error) console.warn('[CHAMELEON] Cache write failed:', error.message); })
       .catch(e => console.warn('[CHAMELEON] Cache write exception:', e.message));
-    return { notReviewed: false, matches, selfEnforcement, pulledAt, enforcementTablesLoadedAt, fmcsaRegisteredEmail, contactChange };
+    return { notReviewed: false, matches, selfEnforcement, pulledAt, enforcementTablesLoadedAt, fmcsaRegisteredEmail, fmcsaRegisteredPhone, fmcsaRegisteredAddress, contactChange };
 
   } catch (e) {
     console.error('[CHAMELEON] error for DOT', dot, ':', e.message);
     const timedOut = e.name === 'TimeoutError' || e.name === 'AbortError' ||
                      e?.code === 'ECONNRESET'  || e?.code === 'ENOTFOUND' ||
                      e?.code === 'ECONNREFUSED';
+
+    // Census fallback: if we have a cached result with census data (fmcsaRegisteredEmail),
+    // return it so the identity check still works — only chameleon matches are stale.
+    // This prevents spurious "census unreachable" HOLDs on transient Socrata failures.
+    if (cached?.result?.fmcsaRegisteredEmail != null) {
+      const cr = cached.result;
+      console.log(`[CHAMELEON] DOT ${dot}: live failed, falling back to cached census from ${cached.pulled_at}`);
+      return {
+        notReviewed: true,       // chameleon matches are stale
+        censusCachedAt: cached.pulled_at,
+        fmcsaRegisteredEmail:   cr.fmcsaRegisteredEmail,
+        fmcsaRegisteredPhone:   cr.fmcsaRegisteredPhone ?? null,
+        fmcsaRegisteredAddress: cr.fmcsaRegisteredAddress ?? null,
+        timedOut,
+      };
+    }
+
     return { notReviewed: true, timedOut };
   }
 }
