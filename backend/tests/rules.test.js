@@ -3014,22 +3014,144 @@ export async function runAll() {
       `sourceError should be 'Socrata timeout', got: ${serverFields.sourceErrors?.authorityGrantDate}`);
   }));
 
-  // NF20. SW connected: Socrata grant date NOT used (SW provides it)
-  results.push(await t('mergeResults: SW connected — grant date from SW, not Socrata', () => {
-    // When SW is connected and has grant date, the Socrata fallback is never called
-    // (lookup.js skips it). This test verifies mergeResults doesn't relabel SW's date.
+  // NF20. SW connected, FMCSA has no grant date: SW date used as fallback
+  results.push(await t('mergeResults: SW connected, no FMCSA date — SW fallback used', () => {
     const fmcsa = {
       filledFields: ['carrierName', 'dotNumber'],
       carrierName: 'SW Carrier', dotNumber: '7777777',
-      authorityGrantDate: '',  // QCMobile had none
+      authorityGrantDate: '',  // QCMobile had none, Socrata also empty
       saferData: null, saferSnapshotDate: null,
     };
     const sw = { ok: true, filledFields: ['autoLiability', 'authorityGrantDate'], autoLiability: '1000000', authorityGrantDate: '2019-03-15' };
     const { autoFilled } = mergeResults({ fmcsa, sw, insurance: null, chameleon: null, swNotConnected: false });
     assert(autoFilled.authorityGrantDate?.value === '2019-03-15',
-      `grant date must be from SW, got ${autoFilled.authorityGrantDate?.value}`);
+      `grant date must be from SW fallback, got ${autoFilled.authorityGrantDate?.value}`);
     assert(autoFilled.authorityGrantDate?.sourceLabel === 'SaferWatch',
       `label must be SaferWatch, got ${autoFilled.authorityGrantDate?.sourceLabel}`);
+  }));
+
+  // NF20b. SW connected, FMCSA has grant date: FMCSA wins, SW date stored for mismatch note
+  results.push(await t('mergeResults: SW connected, FMCSA has date — FMCSA wins, mismatch note', () => {
+    const fmcsa = {
+      filledFields: ['carrierName', 'dotNumber', 'authorityGrantDate'],
+      carrierName: 'DIDEN CO', dotNumber: '3196341',
+      authorityGrantDate: '2018-10-25',  // earliest GRANTED from Socrata
+      saferData: null, saferSnapshotDate: null,
+    };
+    const sw = { ok: true, filledFields: ['autoLiability', 'authorityGrantDate'], autoLiability: '1000000', authorityGrantDate: '2026-11-30' };
+    const { autoFilled, serverFields } = mergeResults({ fmcsa, sw, insurance: null, chameleon: null, swNotConnected: false });
+    // FMCSA date must win
+    assert(autoFilled.authorityGrantDate?.value === '2018-10-25',
+      `grant date must be from FMCSA, got ${autoFilled.authorityGrantDate?.value}`);
+    assert(autoFilled.authorityGrantDate?.sourceLabel === 'FMCSA',
+      `label must be FMCSA, got ${autoFilled.authorityGrantDate?.sourceLabel}`);
+    // SW date stored for comparison
+    assert(serverFields.swAuthorityGrantDate === '2026-11-30',
+      `SW date should be stored, got ${serverFields.swAuthorityGrantDate}`);
+    // Mismatch note generated (>30 days apart)
+    assert(serverFields.authorityDateMismatchNote,
+      `mismatch note should be set, got ${serverFields.authorityDateMismatchNote}`);
+    assert(/SaferWatch shows authority date 2026-11-30/.test(serverFields.authorityDateMismatchNote),
+      `note should mention SW date`);
+    assert(/FMCSA original grant 2018-10-25/.test(serverFields.authorityDateMismatchNote),
+      `note should mention FMCSA date`);
+  }));
+
+  // NF20c. SW connected, FMCSA has date, SW date within 30 days: no mismatch note
+  results.push(await t('mergeResults: SW connected, dates within 30 days — no mismatch note', () => {
+    const fmcsa = {
+      filledFields: ['carrierName', 'dotNumber', 'authorityGrantDate'],
+      carrierName: 'Close Date LLC', dotNumber: '7777778',
+      authorityGrantDate: '2019-03-15',
+      saferData: null, saferSnapshotDate: null,
+    };
+    const sw = { ok: true, filledFields: ['autoLiability', 'authorityGrantDate'], autoLiability: '1000000', authorityGrantDate: '2019-03-20' };
+    const { autoFilled, serverFields } = mergeResults({ fmcsa, sw, insurance: null, chameleon: null, swNotConnected: false });
+    assert(autoFilled.authorityGrantDate?.value === '2019-03-15',
+      `FMCSA date must still win, got ${autoFilled.authorityGrantDate?.value}`);
+    assert(!serverFields.authorityDateMismatchNote,
+      `no mismatch note expected, got ${serverFields.authorityDateMismatchNote}`);
+  }));
+
+  // NF20d. Golden case: DIDEN CO (DOT 3196341) — FMCSA grant 2018-10-25, SW shows 2026-11-30 (reinstatement)
+  // Authority age must use FMCSA's original grant, mismatch note must fire, reinstatement note must also fire.
+  results.push(await t('golden: DIDEN CO — FMCSA grant date wins over SW reinstatement date', async () => {
+    // Simulates the full merge→rules pipeline for DOT 3196341
+    const fmcsa = {
+      filledFields: ['carrierName', 'dotNumber', 'authorityStatus', 'authorityGrantDate', 'fmcsaPhone', 'powerUnits'],
+      carrierName: 'DIDEN CO', dotNumber: '3196341', authorityStatus: 'Active',
+      authorityGrantDate: '2018-10-25',  // earliest GRANTED from Socrata AuthHist
+      fmcsaPhone: '5551234567', powerUnits: '3',
+      _authorityReinstatementNote: 'Authority reinstated on 2026-11-30 after a lapse, verify carrier',
+      saferData: null, saferSnapshotDate: null,
+    };
+    const sw = {
+      ok: true,
+      filledFields: [
+        'autoLiability', 'cargoInsurance', 'authorityGrantDate', 'autoLiabilityExpiration',
+        'cargoExpiration', 'unsafeDrivingBasic', 'hosBasic', 'vehicleMaintenanceBasic',
+        'crashIndicatorBasic', 'drugAlcoholViolation',
+      ],
+      autoLiability: '1000000', cargoInsurance: '100000',
+      authorityGrantDate: '2026-11-30',  // reinstatement date — NOT the original grant
+      autoLiabilityExpiration: futureDate(180), cargoExpiration: futureDate(180),
+      unsafeDrivingBasic: '30', hosBasic: '30', vehicleMaintenanceBasic: '30',
+      crashIndicatorBasic: '30', drugAlcoholViolation: false,
+    };
+    const { autoFilled, serverFields } = mergeResults({ fmcsa, sw, insurance: null, chameleon: null, swNotConnected: false });
+
+    // Authority grant date must be FMCSA's original
+    assert(autoFilled.authorityGrantDate?.value === '2018-10-25',
+      `grant date must be FMCSA 2018-10-25, got ${autoFilled.authorityGrantDate?.value}`);
+    assert(autoFilled.authorityGrantDate?.sourceLabel === 'FMCSA',
+      `source must be FMCSA, got ${autoFilled.authorityGrantDate?.sourceLabel}`);
+
+    // Mismatch note must exist
+    assert(serverFields.authorityDateMismatchNote,
+      'mismatch note should be generated');
+
+    // Reinstatement note must exist
+    assert(serverFields.authorityReinstatementNote,
+      'reinstatement note should be generated');
+
+    // Run rules with the merged data
+    const BOOL_FIELDS = new Set([
+      'activeFederalOOS', 'hasBrokerAuthority', 'bipdCancelPending', 'bipdCancelLapsed',
+      'pendingInsuranceCancellation', 'drugAlcoholViolation',
+    ]);
+    const browserData = {};
+    for (const [k, entry] of Object.entries(autoFilled)) {
+      if (BOOL_FIELDS.has(k)) browserData[k] = entry.value === 'true' ? true : entry.value === 'false' ? false : null;
+      else browserData[k] = entry.value;
+    }
+    browserData.authorityReinstatementNote = serverFields.authorityReinstatementNote;
+    browserData.authorityDateMismatchNote = serverFields.authorityDateMismatchNote;
+    browserData.inspections24mo = '50';
+    browserData.driverInspections24mo = '30';
+    browserData.nationalAvgTruckOos = '10.00';
+    browserData.nationalAvgDriverOos = '4.00';
+    browserData.truckOosPct = '5.00';
+    browserData.driverOosPct = '2.00';
+    browserData.contactPhone = '5551234567';
+    browserData.fmcsaPhone = '5551234567';
+
+    const r = runVettingRules(browserData, CFG);
+
+    // Authority age: 2018-10-25 to today ≈ ~2965 days → well above 365-day minimum
+    assert(r.authorityDays > 2000, `authority days should be >2000 (from 2018 grant), got ${r.authorityDays}`);
+    assert(!r.reasons.some(x => /authority age/i.test(x)),
+      'should NOT flag authority age (>365 days from 2018 grant)');
+
+    // Mismatch note must appear
+    assert(r.notes.some(n => /SaferWatch shows authority date.*FMCSA original grant/i.test(n)),
+      `mismatch note should appear in rules output, got: ${JSON.stringify(r.notes)}`);
+
+    // Reinstatement note must also appear
+    assert(r.notes.some(n => /reinstated/i.test(n)),
+      `reinstatement note should appear, got: ${JSON.stringify(r.notes)}`);
+
+    // Verdict should be APPROVE (no authority age issue, carrier is clean)
+    assert(r.verdict === 'APPROVE', `should APPROVE, got ${r.verdict}`);
   }));
 
   // NF21. fetchSocrataGrantDate: unit test with real Socrata shape (mocked via pure function)

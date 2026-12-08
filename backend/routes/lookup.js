@@ -139,22 +139,17 @@ router.post('/', requireActive, async (req, res, next) => {
       return null;
     });
 
-    // ── 2b. Socrata authority grant date fallback ─────────────────────────────
-    // QCMobile /authority often returns no date fields (content[] shape).
-    // When the grant date is empty AND SW won't provide it, query Socrata.
-    const swHasGrantDate = sw?.filledFields?.includes('authorityGrantDate') && sw.authorityGrantDate;
-    const needSocrataGrant = !fmcsaCannotVerify && fmcsa
-      && !fmcsa.authorityGrantDate
-      && (swNotConnected || !swHasGrantDate);
-
-    if (needSocrataGrant) {
+    // ── 2b. Socrata authority grant date ────────────────────────────────────
+    // Always fetch the FMCSA earliest GRANTED date from Socrata AuthHist.
+    // This is the authoritative authority age source for ALL tenants.
+    // SW may show a reinstatement date instead of the original grant.
+    if (!fmcsaCannotVerify && fmcsa && !fmcsa.authorityGrantDate) {
       const socrata = await fetchSocrataGrantDate(resolvedDot);
       if (socrata.date) {
         fmcsa.authorityGrantDate = socrata.date;
         if (!fmcsa.filledFields?.includes('authorityGrantDate')) {
           fmcsa.filledFields = [...(fmcsa.filledFields ?? []), 'authorityGrantDate'];
         }
-        // Clear any QCMobile sourceError since we now have a date
         if (fmcsa.sourceErrors?.authorityGrantDate) {
           delete fmcsa.sourceErrors.authorityGrantDate;
         }

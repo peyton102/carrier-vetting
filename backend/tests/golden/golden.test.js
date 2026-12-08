@@ -572,6 +572,7 @@ async function runPipeline(dot, mode, fixtureDir) {
                      'driverInspections24mo','_basicSufficiency',
                      'insuranceHistoryNotReviewed','insuranceHistoryIncomplete','sourceErrors','lookupSourceFailures',
                      'nationalAvgOosCached','swNotConnected','authorityReinstatementNote',
+                     'authorityDateMismatchNote',
                      'insuranceNoSocrataRows']) {
       if (serverFields[f] !== undefined) browserData[f] = serverFields[f];
     }

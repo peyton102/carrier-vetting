@@ -202,6 +202,18 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
         const saferInsp = autoFilled.inspections24mo?.value;
         if (saferInsp != null && saferInsp !== '') continue;
       }
+      // Authority grant date: FMCSA's earliest GRANTED is authoritative.
+      // SW may show a reinstatement date instead of the original grant.
+      // Keep FMCSA's date, store SW's for mismatch note.
+      if (field === 'authorityGrantDate') {
+        const swDateVal = DATE_FIELDS.has(field) ? sanitizeDate(sw[field]) : sw[field];
+        if (autoFilled.authorityGrantDate) {
+          // FMCSA already has an earlier grant date — store SW's for comparison
+          if (swDateVal) serverFields.swAuthorityGrantDate = swDateVal;
+          continue;
+        }
+        // No FMCSA date — fall through to use SW's as fallback
+      }
       // Authority status: inactive/not-authorized from ANY source must win.
       // SW active must not override FMCSA's stricter non-active status.
       if (field === 'authorityStatus') {
@@ -322,15 +334,32 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
     serverFields.authorityReinstatementNote = fmcsa._authorityReinstatementNote;
   }
 
+  // ── Authority grant date: always labeled FMCSA when from Socrata ──────────
+  // Even when SW is connected, FMCSA's earliest GRANTED date is authoritative.
+  if (autoFilled.authorityGrantDate && fieldSources.authorityGrantDate === 'fmcsa') {
+    autoFilled.authorityGrantDate.sourceLabel = 'FMCSA';
+  }
+  // If SW provided a different date and we kept FMCSA's, generate mismatch note
+  if (autoFilled.authorityGrantDate && serverFields.swAuthorityGrantDate) {
+    const fmcsaD = parseDate(autoFilled.authorityGrantDate.value);
+    const swD    = parseDate(serverFields.swAuthorityGrantDate);
+    if (fmcsaD && swD) {
+      const diffDays = Math.abs(fmcsaD.getTime() - swD.getTime()) / 86_400_000;
+      if (diffDays > 30) {
+        serverFields.authorityDateMismatchNote =
+          `SaferWatch shows authority date ${serverFields.swAuthorityGrantDate}, ` +
+          `FMCSA original grant ${autoFilled.authorityGrantDate.value}`;
+      }
+    }
+  }
+  // If no grant date at all and no source error, set the "not reviewed" flag
+  if (!autoFilled.authorityGrantDate && !serverFields.sourceErrors?.authorityGrantDate) {
+    serverFields.sourceErrors = serverFields.sourceErrors ?? {};
+    serverFields.sourceErrors.authorityGrantDate = 'No authority grant date available from FMCSA';
+  }
+
   // ── No-SW fallbacks: use FMCSA data for fields SW normally provides ───────
   if (swNotConnected && fmcsaOk) {
-    // Authority grant date: label "(FMCSA)" to identify source.
-    // If the grant-date fetch returned empty, ensure the "not reviewed" note fires.
-    if (autoFilled.authorityGrantDate) {
-      autoFilled.authorityGrantDate.sourceLabel = 'FMCSA';
-    } else if (!serverFields.sourceErrors.authorityGrantDate) {
-      serverFields.sourceErrors.authorityGrantDate = 'No authority grant date available from FMCSA';
-    }
 
     // Auto liability: use QCMobile on-file amount when SW isn't available.
     // When fmcsaLiabilityIsRequired='Y', $0 is a real "no insurance on file" → use it
@@ -629,6 +658,7 @@ export function applyToSubmission(savedLookup, browserBody) {
                    'driverInspections24mo','_basicSufficiency',
                    'insuranceHistoryNotReviewed','insuranceHistoryIncomplete','sourceErrors','lookupSourceFailures',
                    'nationalAvgOosCached','swNotConnected','authorityReinstatementNote',
+                   'authorityDateMismatchNote',
                    'smsIsEstimated','smsDatasetAsOf','smsInformationalBasics',
                    'insuranceNoSocrataRows']) {
     if (serverFields[f] !== undefined) data[f] = serverFields[f];

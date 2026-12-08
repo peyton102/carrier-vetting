@@ -259,6 +259,9 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
   if (d.authorityReinstatementNote) {
     notes.push(d.authorityReinstatementNote);
   }
+  if (d.authorityDateMismatchNote) {
+    notes.push(d.authorityDateMismatchNote);
+  }
   if (d.insuranceHistoryNotReviewed) {
     notes.push('Insurance history not reviewed — FMCSA was slow to respond; insurer changes and lapse checks skipped');
   }
