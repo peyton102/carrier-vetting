@@ -123,7 +123,7 @@ router.get('/', async (req, res, next) => {
         vin_decode, vin_valid,
         checkin_token, checkin_status, checkin_expires_at,
         checkin_completed_at, checkin_distance_mi,
-        pickup_address, pickup_number, replaced_by_id,
+        pickup_address, pickup_number, replaces_id,
         record_hash, created_at, updated_at
       `)
       .eq('tenant_slug', tenant)
@@ -150,13 +150,22 @@ router.get('/:id', async (req, res, next) => {
 
     if (error || !data) return res.status(404).json({ error: 'Verification not found' });
 
-    // Include photos
-    const { data: photos } = await supabase
-      .from('pickup_verification_photos')
-      .select('id, photo_type, storage_path, uploaded_at')
-      .eq('verification_id', data.id);
+    // Include photos + check if this row has been replaced (reverse lookup)
+    const [{ data: photos }, { data: replacements }] = await Promise.all([
+      supabase
+        .from('pickup_verification_photos')
+        .select('id, photo_type, storage_path, uploaded_at')
+        .eq('verification_id', data.id),
+      supabase
+        .from('pickup_verifications')
+        .select('id, checkin_status, created_at')
+        .eq('replaces_id', data.id)
+        .order('created_at', { ascending: false })
+        .limit(1),
+    ]);
 
-    res.json({ ...data, photos: photos ?? [] });
+    const replacedBy = replacements?.[0] || null;
+    res.json({ ...data, photos: photos ?? [], replacedBy });
   } catch (e) { next(e); }
 });
 
@@ -274,7 +283,9 @@ router.post('/:id/expire', async (req, res, next) => {
 });
 
 // ── POST /api/pickup/:id/redo — create a new verification replacing this one ─
-// Marks the old one as expired, creates a new row + token for a substitute driver/truck.
+// Works on any status (pending, expired, passed, failed).
+// If old is pending, it gets expired first. Passed/failed rows are frozen —
+// the link lives on the NEW row as replaces_id (pointing back to the old one).
 router.post('/:id/redo', async (req, res, next) => {
   try {
     const tenant = req.auth.tenant;
@@ -290,9 +301,15 @@ router.post('/:id/redo', async (req, res, next) => {
 
     if (oldErr || !old) return res.status(404).json({ error: 'Verification not found' });
 
-    // Only pending or expired can be redone (passed/failed are final)
-    if (!['pending', 'expired'].includes(old.checkin_status)) {
-      return res.status(400).json({ error: 'Only pending or expired verifications can be redone' });
+    // Check if already has an active (non-passed/failed) replacement
+    const { data: existing } = await supabase
+      .from('pickup_verifications')
+      .select('id')
+      .eq('replaces_id', old.id)
+      .in('checkin_status', ['pending'])
+      .limit(1);
+    if (existing?.length) {
+      return res.status(400).json({ error: 'An active replacement already exists for this verification' });
     }
 
     const {
@@ -335,6 +352,7 @@ router.post('/:id/redo', async (req, res, next) => {
       pickup_lat:            old.pickup_lat,
       pickup_lng:            old.pickup_lng,
       pickup_number:         old.pickup_number,
+      replaces_id:           old.id,
     };
 
     const { data: newPv, error: insertErr } = await supabase
@@ -345,19 +363,13 @@ router.post('/:id/redo', async (req, res, next) => {
 
     if (insertErr) throw insertErr;
 
-    // Expire the old one and link to replacement
+    // If old row is still pending, expire it (pending rows are not frozen)
     if (old.checkin_status === 'pending') {
       await supabase
         .from('pickup_verifications')
-        .update({ checkin_status: 'expired', replaced_by_id: newPv.id })
+        .update({ checkin_status: 'expired' })
         .eq('id', old.id)
         .eq('checkin_status', 'pending');
-    } else {
-      // Already expired — just link
-      await supabase
-        .from('pickup_verifications')
-        .update({ replaced_by_id: newPv.id })
-        .eq('id', old.id);
     }
 
     res.json({

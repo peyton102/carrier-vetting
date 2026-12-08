@@ -265,7 +265,7 @@ export default function Pickup() {
                   ['Trailer #', detail.trailer_number],
                   ['Pickup Address', detail.pickup_address],
                   ['Pickup #', null, detail.pickup_number
-                    ? (detail.checkin_status === 'passed'
+                    ? (detail.checkin_status === 'passed' && (!detail.replacedBy || detail.replacedBy.checkin_status === 'passed')
                       ? <span key="pn"><code style={{ fontSize: 12 }}>{detail.pickup_number}</code> <button onClick={() => copyText(detail.pickup_number)} style={{ ...btn('#e2e8f0', '#334155'), padding: '2px 8px', fontSize: 11 }}>Copy</button></span>
                       : <span key="pn" style={{ color: '#94a3b8' }}>{'*'.repeat(detail.pickup_number.length)} <Badge type="gray">hidden until passed</Badge></span>)
                     : null],
@@ -333,10 +333,11 @@ export default function Pickup() {
               </div>
             )}
 
-            {/* ── Replaced-by link ── */}
-            {detail.replaced_by_id && (
+            {/* ── Replaced-by link (discovered via server reverse lookup) ── */}
+            {detail.replacedBy && (
               <div style={{ marginTop: 12, padding: '8px 12px', background: '#f1f5f9', borderRadius: 6, fontSize: 12, color: '#475569' }}>
-                Replaced by: <button onClick={() => viewDetail(detail.replaced_by_id)} style={{ ...btn('#e2e8f0', '#1e40af'), padding: '2px 8px', fontSize: 11 }}>View replacement</button>
+                Replaced by: {statusBadge(detail.replacedBy.checkin_status)}{' '}
+                <button onClick={() => viewDetail(detail.replacedBy.id)} style={{ ...btn('#e2e8f0', '#1e40af'), padding: '2px 8px', fontSize: 11 }}>View replacement</button>
               </div>
             )}
 
@@ -353,8 +354,8 @@ export default function Pickup() {
               </div>
             )}
 
-            {/* ── Redo Check-in (pending/expired, not already replaced) ── */}
-            {['pending', 'expired'].includes(detail.checkin_status) && !detail.replaced_by_id && (
+            {/* ── Redo Check-in (any status, not already replaced) ── */}
+            {!detail.replacedBy && (
               <div style={{ marginTop: 12, borderTop: '1px solid #e2e8f0', paddingTop: 12 }}>
                 {!redoForm ? (
                   <button

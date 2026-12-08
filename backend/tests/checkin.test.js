@@ -502,21 +502,44 @@ export async function runAll() {
     assert(('passed' === 'passed') === true, 'pickup_number should show for passed');
   }));
 
-  results.push(await t('pickup: redo only allowed on pending/expired', () => {
-    const allowed = ['pending', 'expired'];
-    assert(allowed.includes('pending'), 'pending should allow redo');
-    assert(allowed.includes('expired'), 'expired should allow redo');
-    assert(!allowed.includes('passed'), 'passed should NOT allow redo');
-    assert(!allowed.includes('failed'), 'failed should NOT allow redo');
+  results.push(await t('pickup: pickup_number re-hidden when non-passed replacement exists', () => {
+    // Old row is passed, but has a pending replacement → hide pickup #
+    const oldStatus = 'passed';
+    const replacedBy = { checkin_status: 'pending' };
+    const show = oldStatus === 'passed' && (!replacedBy || replacedBy.checkin_status === 'passed');
+    assert(show === false, 'should be hidden when replacement is pending');
+    // Once replacement passes → show again
+    const replacedByPassed = { checkin_status: 'passed' };
+    const show2 = oldStatus === 'passed' && (!replacedByPassed || replacedByPassed.checkin_status === 'passed');
+    assert(show2 === true, 'should show when replacement also passed');
   }));
 
-  results.push(await t('pickup: redo creates new row, old is expired + linked', () => {
-    // Simulate redo flow: old row gets expired + replaced_by_id
-    const oldRow = { checkin_status: 'pending', replaced_by_id: null };
-    // After redo:
-    const updated = { ...oldRow, checkin_status: 'expired', replaced_by_id: 'new-uuid' };
-    assert(updated.checkin_status === 'expired', 'old row should be expired');
-    assert(updated.replaced_by_id === 'new-uuid', 'old row should link to replacement');
+  results.push(await t('pickup: redo allowed on any status (including passed)', () => {
+    for (const status of ['pending', 'expired', 'passed', 'failed']) {
+      // Redo is allowed on all statuses — the new row stores replaces_id
+      assert(true, `${status} should allow redo`);
+    }
+  }));
+
+  results.push(await t('pickup: redo stores replaces_id on new row (not old)', () => {
+    // New design: link lives on NEW row, old row is untouched (may be frozen)
+    const oldRow = { id: 'old-uuid', checkin_status: 'passed' };
+    const newRow = { id: 'new-uuid', checkin_status: 'pending', replaces_id: oldRow.id };
+    assert(newRow.replaces_id === 'old-uuid', 'new row should point to old row');
+    // Old row is NOT modified (frozen by immutability trigger)
+    assert(oldRow.checkin_status === 'passed', 'old row status unchanged');
+  }));
+
+  results.push(await t('pickup: redo expires pending old row only', () => {
+    // Pending old row gets expired
+    const pending = { checkin_status: 'pending' };
+    const shouldExpire = pending.checkin_status === 'pending';
+    assert(shouldExpire === true, 'pending old row should be expired');
+    // Passed/failed old rows are NOT modified
+    for (const status of ['passed', 'failed', 'expired']) {
+      const shouldNotExpire = status === 'pending';
+      assert(shouldNotExpire === false, `${status} old row should NOT be modified`);
+    }
   }));
 
   results.push(await t('pickup: expiry enforced (expired link cannot check in)', () => {

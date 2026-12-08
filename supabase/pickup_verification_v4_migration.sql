@@ -4,13 +4,19 @@
 --
 -- Adds:
 --   1. pickup_number column — dispatcher enters it, masked until passed
---   2. replaced_by_id — links old verification to its redo replacement
+--   2. replaces_id — NEW row points to OLD row it replaces (avoids writing to frozen rows)
 --   3. Update immutability trigger to include both new columns
 
 -- ── 1. Add columns ────────────────────────────────────────────────────────────
 ALTER TABLE pickup_verifications
   ADD COLUMN IF NOT EXISTS pickup_number text,
-  ADD COLUMN IF NOT EXISTS replaced_by_id uuid REFERENCES pickup_verifications(id);
+  ADD COLUMN IF NOT EXISTS replaces_id uuid REFERENCES pickup_verifications(id);
+
+-- Drop the old column if it exists from a prior migration attempt
+ALTER TABLE pickup_verifications
+  DROP COLUMN IF EXISTS replaced_by_id;
+
+CREATE INDEX IF NOT EXISTS idx_pv_replaces ON pickup_verifications(replaces_id);
 
 -- ── 2. Update immutability trigger to include new columns ─────────────────────
 CREATE OR REPLACE FUNCTION pickup_verification_immutability()
@@ -52,14 +58,13 @@ BEGIN
     OR NEW.pickup_lat               IS DISTINCT FROM OLD.pickup_lat
     OR NEW.pickup_lng               IS DISTINCT FROM OLD.pickup_lng
     OR NEW.pickup_number            IS DISTINCT FROM OLD.pickup_number
-    OR NEW.replaced_by_id           IS DISTINCT FROM OLD.replaced_by_id
+    OR NEW.replaces_id              IS DISTINCT FROM OLD.replaces_id
     OR NEW.created_at               IS DISTINCT FROM OLD.created_at
     THEN
       RAISE EXCEPTION 'Completed pickup verification is immutable (re-check-in creates a new row)';
     END IF;
   END IF;
 
-  -- Allow replaced_by_id to be set on expired/pending rows (redo flow)
   NEW.updated_at = now();
   RETURN NEW;
 END;
