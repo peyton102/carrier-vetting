@@ -419,9 +419,18 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
         }
       }
 
-      // Drug/alcohol from contr_subst_ac
+      // Drug/alcohol: check contr_subst_insp_w_viol (any violation) first,
+      // then contr_subst_ac (acute flag). Any inspection with a CS violation
+      // in the last 24 months means the answer is "Yes".
       if (!autoFilled.drugAlcoholViolation) {
-        if (sms.smsContrSubstAc === true) {
+        const violCount = sms.smsContrSubstInspWViol ?? 0;
+        if (violCount > 0) {
+          setScalar('drugAlcoholViolation', true, 'sms', smsSourceLabel);
+          serverFields.smsDrugAlcohol = {
+            value: true,
+            source: `Auto-filled from FMCSA SMS dataset — ${violCount} inspection(s) with controlled substance/alcohol violations`,
+          };
+        } else if (sms.smsContrSubstAc === true) {
           setScalar('drugAlcoholViolation', true, 'sms', smsSourceLabel);
           serverFields.smsDrugAlcohol = {
             value: true,
@@ -431,7 +440,7 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
           setScalar('drugAlcoholViolation', false, 'sms', smsSourceLabel);
           serverFields.smsDrugAlcohol = {
             value: false,
-            source: `Auto-filled from FMCSA SMS dataset — no acute violation flag`,
+            source: `Auto-filled from FMCSA SMS dataset — no violations found`,
           };
         }
         // null = unknown → leave drugAlcoholViolation unset (existing HOLD stays)
@@ -445,10 +454,11 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
 
     // Always store estimates in serverFields for accuracy tracking (SW tenants too)
     serverFields.smsEstimates = {
-      percentiles:    pcts,
-      contrSubstAc:   sms.smsContrSubstAc,
-      segment:        sms.smsSegment,
-      datasetAsOf:    sms.smsDatasetAsOf,
+      percentiles:         pcts,
+      contrSubstAc:        sms.smsContrSubstAc,
+      contrSubstInspWViol: sms.smsContrSubstInspWViol ?? 0,
+      segment:             sms.smsSegment,
+      datasetAsOf:         sms.smsDatasetAsOf,
     };
   }
 

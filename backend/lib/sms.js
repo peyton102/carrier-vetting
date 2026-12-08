@@ -397,6 +397,7 @@ export function buildSmsOverlay(estimate, metaAsOf, now = new Date()) {
   return {
     smsEstimatedBasics: pcts,
     smsContrSubstAc:    estimate.contr_subst_ac,  // null = unknown, true/false = known
+    smsContrSubstInspWViol: estimate.contr_subst_insp_w_viol ?? 0,
     smsSegment:         estimate.segment,
     smsDatasetAsOf:     metaAsOf,
     smsIsEstimated:     true,

@@ -216,7 +216,7 @@ function computePercentilesCompact(dots, allNums, basicDef, segmentMap) {
 const COMPARE_COLS = [
   'in_sms_dataset', 'unsafe_driving', 'crash_indicator', 'hos',
   'vehicle_maintenance', 'driver_fitness', 'controlled_substances',
-  'hazmat', 'contr_subst_ac', 'segment',
+  'hazmat', 'contr_subst_ac', 'contr_subst_insp_w_viol', 'segment',
 ];
 
 function rowChanged(newRow, existing) {
@@ -320,10 +320,14 @@ export async function refreshSmsBasicEstimates(supabase, opts = {}) {
     console.log(`[SMS] ${def.label}: ${eligible} eligible (${ranked} ranked, ${eligible - ranked} clean)`);
   }
 
-  // Extract contr_subst_ac flags before freeing allAc
+  // Extract contr_subst_ac flags and contr_subst_insp_w_viol counts before freeing
   const acFlags = new Map();
+  const csViolCounts = new Map();
+  const csViolSlot = SLOT_MAP.contr_subst_insp_w_viol;  // slot 8
   for (let i = 0; i < dots.length; i++) {
     if (allAc[i] !== undefined) acFlags.set(dots[i], allAc[i]);
+    const viol = allNums[i][csViolSlot];
+    if (viol > 0) csViolCounts.set(dots[i], viol);
   }
 
   // Free compact arrays — percentiles are already computed
@@ -350,7 +354,7 @@ export async function refreshSmsBasicEstimates(supabase, opts = {}) {
     while (true) {
       const { data, error } = await supabase
         .from('sms_basic_estimates')
-        .select('dot_number,in_sms_dataset,unsafe_driving,crash_indicator,hos,vehicle_maintenance,driver_fitness,controlled_substances,hazmat,contr_subst_ac,segment')
+        .select('dot_number,in_sms_dataset,unsafe_driving,crash_indicator,hos,vehicle_maintenance,driver_fitness,controlled_substances,hazmat,contr_subst_ac,contr_subst_insp_w_viol,segment')
         .range(from, from + PAGE - 1);
       if (error) {
         console.warn(`[SMS] Error reading existing rows at offset ${from}: ${error.message}`);
@@ -385,6 +389,7 @@ export async function refreshSmsBasicEstimates(supabase, opts = {}) {
           controlled_substances: basicResults.get('controlledSubstances')?.get(dot) ?? null,
           hazmat:                null,
           contr_subst_ac:        acFlags.get(dot) ?? null,
+          contr_subst_insp_w_viol: csViolCounts.get(dot) ?? 0,
           segment:               segmentMap.get(dot) || 'straight',
           dataset_as_of:         datasetAsOf,
           computed_at:           now,

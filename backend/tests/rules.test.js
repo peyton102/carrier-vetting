@@ -3332,6 +3332,50 @@ export async function runAll() {
       `censusCachedAt should not be set on live success`);
   }));
 
+  // NF20k. Drug/alcohol: contr_subst_insp_w_viol > 0 (no acute flag) → REJECT
+  results.push(await t('mergeResults: SMS contr_subst_insp_w_viol > 0 → drugAlcoholViolation true', () => {
+    const fmcsa = {
+      filledFields: ['carrierName', 'dotNumber'],
+      carrierName: 'CS Viol LLC', dotNumber: '9999991',
+      saferData: null, saferSnapshotDate: null,
+    };
+    const sms = {
+      smsEstimatedBasics: { unsafeDriving: 30, hos: 20, vehicleMaintenance: 25, controlledSubstances: 15, driverFitness: 10, crashIndicator: null, hazmat: null },
+      smsContrSubstAc: false,            // no acute flag
+      smsContrSubstInspWViol: 2,          // but 2 inspections with violations
+      smsSegment: 'combination',
+      smsDatasetAsOf: '2026-11-01',
+      smsIsEstimated: true,
+      smsInformationalBasics: ['driverFitness'],
+    };
+    const { autoFilled, merged, serverFields } = mergeResults({ fmcsa, sw: null, insurance: null, chameleon: null, swNotConnected: true, sms });
+    assert(merged.drugAlcoholViolation === true,
+      `drugAlcoholViolation should be true from viol count, got ${merged.drugAlcoholViolation}`);
+    assert(serverFields.smsDrugAlcohol?.source?.includes('2 inspection'),
+      `source should mention inspection count, got ${serverFields.smsDrugAlcohol?.source}`);
+  }));
+
+  // NF20l. Drug/alcohol: contr_subst_insp_w_viol = 0, ac = false → drugAlcoholViolation false
+  results.push(await t('mergeResults: SMS no violations + no acute → drugAlcoholViolation false', () => {
+    const fmcsa = {
+      filledFields: ['carrierName', 'dotNumber'],
+      carrierName: 'Clean CS LLC', dotNumber: '9999992',
+      saferData: null, saferSnapshotDate: null,
+    };
+    const sms = {
+      smsEstimatedBasics: { unsafeDriving: 10, hos: 5, vehicleMaintenance: 8, controlledSubstances: null, driverFitness: null, crashIndicator: null, hazmat: null },
+      smsContrSubstAc: false,
+      smsContrSubstInspWViol: 0,
+      smsSegment: 'combination',
+      smsDatasetAsOf: '2026-11-01',
+      smsIsEstimated: true,
+      smsInformationalBasics: ['driverFitness'],
+    };
+    const { merged } = mergeResults({ fmcsa, sw: null, insurance: null, chameleon: null, swNotConnected: true, sms });
+    assert(merged.drugAlcoholViolation === false,
+      `drugAlcoholViolation should be false when no violations, got ${merged.drugAlcoholViolation}`);
+  }));
+
   // NF21. fetchSocrataGrantDate: unit test with real Socrata shape (mocked via pure function)
   results.push(await t('fetchSocrataGrantDate: function exists and is exported', () => {
     assert(typeof fetchSocrataGrantDate === 'function',
