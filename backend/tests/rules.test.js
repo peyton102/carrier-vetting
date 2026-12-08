@@ -554,6 +554,43 @@ export async function runAll() {
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));
 
+  // 32a. MCS-150 contact change with custom lookback (30 days) — change outside window → APPROVE
+  results.push(await t('mcs150: custom 30-day window — 45-day-old change → APPROVE', async () => {
+    const detected = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString();
+    const d = { ...CLEAN, fmcsaContactChange: {
+      recentChanges: [{ field_label: 'Phone', old_value: '111', new_value: '222', detected_at: detected }],
+      mcs150Recent: false, mcs150Date: null,
+    }};
+    const cfg30 = { ...CFG, mcs150ChangeDays: 30 };
+    const r = runVettingRules(d, cfg30);
+    assert(r.verdict === 'APPROVE', `want APPROVE (outside 30d window), got ${r.verdict}: ${r.reasons.join('; ')}`);
+  }));
+
+  // 32b. MCS-150 contact change with action='note' → APPROVE with note
+  results.push(await t('mcs150: action=note → APPROVE with note', async () => {
+    const d = { ...CLEAN, fmcsaContactChange: {
+      recentChanges: [{ field_label: 'Phone', old_value: '111', new_value: '222', detected_at: new Date().toISOString() }],
+      mcs150Recent: false, mcs150Date: null,
+    }};
+    const cfgNote = { ...CFG, mcs150ChangeAction: 'note' };
+    const r = runVettingRules(d, cfgNote);
+    assert(r.verdict === 'APPROVE', `want APPROVE when action=note, got ${r.verdict}`);
+    assert(r.notes.some(s => s.includes('contact info changed')), `note not found: ${r.notes.join('; ')}`);
+  }));
+
+  // 32c. MCS-150 contact change with action='off' → APPROVE, no mention
+  results.push(await t('mcs150: action=off → no flag', async () => {
+    const d = { ...CLEAN, fmcsaContactChange: {
+      recentChanges: [{ field_label: 'Phone', old_value: '111', new_value: '222', detected_at: new Date().toISOString() }],
+      mcs150Recent: false, mcs150Date: null,
+    }};
+    const cfgOff = { ...CFG, mcs150ChangeAction: 'off' };
+    const r = runVettingRules(d, cfgOff);
+    assert(r.verdict === 'APPROVE', `want APPROVE when off, got ${r.verdict}`);
+    assert(!r.reasons.some(s => s.includes('contact info')), 'should not mention contact info');
+    assert(!r.notes.some(s => s.includes('contact info')), 'should not mention in notes either');
+  }));
+
   // 33. Mileage too low (< 1,000/unit) → HOLD
   results.push(await t('fleet: mileage too low (500/unit) → HOLD', async () => {
     const d = { ...CLEAN, mcs150Mileage: '5000', powerUnits: '10' };  // 500/unit

@@ -12,7 +12,7 @@ import { decodeVin } from '../lib/nhtsa.js';
 import { checkLineType } from '../lib/twilio_lookup.js';
 import { geocodeAddress } from '../lib/geocode.js';
 import { fetchSettings } from '../lib/settings.js';
-import { generatePickupRecordPDF } from '../lib/pickup_record_pdf.js';
+import { finalizeRecord } from '../lib/pickup_finalize.js';
 
 const router = express.Router();
 
@@ -27,7 +27,7 @@ router.post('/', async (req, res, next) => {
     const {
       loadRef, vettingLogId, dotNumber, carrierName,
       driverName, driverCell, tractorVin, tractorUnit,
-      trailerNumber, pickupAddress,
+      trailerNumber, pickupAddress, pickupNumber,
     } = req.body;
 
     // Required fields
@@ -85,6 +85,7 @@ router.post('/', async (req, res, next) => {
       pickup_address:        pickupAddress?.trim() || null,
       pickup_lat:            geoResult?.lat ?? null,
       pickup_lng:            geoResult?.lng ?? null,
+      pickup_number:         pickupNumber?.trim() || null,
     };
 
     const { data, error: insertErr } = await supabase
@@ -122,7 +123,8 @@ router.get('/', async (req, res, next) => {
         vin_decode, vin_valid,
         checkin_token, checkin_status, checkin_expires_at,
         checkin_completed_at, checkin_distance_mi,
-        pickup_address, created_at, updated_at
+        pickup_address, pickup_number, replaced_by_id,
+        record_hash, created_at, updated_at
       `)
       .eq('tenant_slug', tenant)
       .order('created_at', { ascending: false })
@@ -271,6 +273,106 @@ router.post('/:id/expire', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// ── POST /api/pickup/:id/redo — create a new verification replacing this one ─
+// Marks the old one as expired, creates a new row + token for a substitute driver/truck.
+router.post('/:id/redo', async (req, res, next) => {
+  try {
+    const tenant = req.auth.tenant;
+    const supabase = getSupabase();
+
+    // Load old verification
+    const { data: old, error: oldErr } = await supabase
+      .from('pickup_verifications')
+      .select('*')
+      .eq('id', req.params.id)
+      .eq('tenant_slug', tenant)
+      .single();
+
+    if (oldErr || !old) return res.status(404).json({ error: 'Verification not found' });
+
+    // Only pending or expired can be redone (passed/failed are final)
+    if (!['pending', 'expired'].includes(old.checkin_status)) {
+      return res.status(400).json({ error: 'Only pending or expired verifications can be redone' });
+    }
+
+    const {
+      driverName, driverCell, tractorVin, tractorUnit, trailerNumber,
+    } = req.body;
+
+    if (!driverName?.trim()) return res.status(400).json({ error: 'driverName is required' });
+    if (!driverCell?.trim()) return res.status(400).json({ error: 'driverCell is required' });
+    if (!tractorVin?.trim()) return res.status(400).json({ error: 'tractorVin is required' });
+
+    // VIN decode + phone check in parallel
+    const [vinResult, lineResult] = await Promise.all([
+      decodeVin(tractorVin),
+      checkLineType(driverCell),
+    ]);
+
+    const cfg = await fetchSettings(tenant);
+    const expiryHours = parseInt(cfg.pickupCheckinExpiryHours, 10) || 24;
+    const checkinToken = randomUUID();
+    const checkinExpiresAt = new Date(Date.now() + expiryHours * 60 * 60 * 1000).toISOString();
+
+    const newRow = {
+      tenant_slug:           tenant,
+      load_ref:              old.load_ref,
+      vetting_log_id:        old.vetting_log_id,
+      dot_number:            old.dot_number,
+      carrier_name:          old.carrier_name,
+      driver_name:           driverName.trim(),
+      driver_cell:           driverCell.trim(),
+      driver_cell_line_type: lineResult.lineType,
+      tractor_vin:           tractorVin.trim().toUpperCase(),
+      tractor_unit:          tractorUnit?.trim() || null,
+      trailer_number:        trailerNumber?.trim() || null,
+      vin_decode:            vinResult,
+      vin_valid:             vinResult.valid,
+      checkin_token:         checkinToken,
+      checkin_status:        'pending',
+      checkin_expires_at:    checkinExpiresAt,
+      pickup_address:        old.pickup_address,
+      pickup_lat:            old.pickup_lat,
+      pickup_lng:            old.pickup_lng,
+      pickup_number:         old.pickup_number,
+    };
+
+    const { data: newPv, error: insertErr } = await supabase
+      .from('pickup_verifications')
+      .insert(newRow)
+      .select('id, checkin_token, checkin_expires_at, checkin_status, created_at')
+      .single();
+
+    if (insertErr) throw insertErr;
+
+    // Expire the old one and link to replacement
+    if (old.checkin_status === 'pending') {
+      await supabase
+        .from('pickup_verifications')
+        .update({ checkin_status: 'expired', replaced_by_id: newPv.id })
+        .eq('id', old.id)
+        .eq('checkin_status', 'pending');
+    } else {
+      // Already expired — just link
+      await supabase
+        .from('pickup_verifications')
+        .update({ replaced_by_id: newPv.id })
+        .eq('id', old.id);
+    }
+
+    res.json({
+      id:               newPv.id,
+      checkinToken:     newPv.checkin_token,
+      checkinExpiresAt: newPv.checkin_expires_at,
+      checkinStatus:    newPv.checkin_status,
+      createdAt:        newPv.created_at,
+      vinDecode:        vinResult,
+      lineType:         lineResult,
+      replacedId:       old.id,
+    });
+  } catch (e) { next(e); }
+});
+
 const RECORD_BUCKET  = 'pickup-verification-photos';  // reuse same private bucket
 const RECORD_SIGNED_SECS = 3600;
 
@@ -281,7 +383,6 @@ router.post('/:id/finalize', async (req, res, next) => {
     const tenant = req.auth.tenant;
     const supabase = getSupabase();
 
-    // Load verification
     const { data: pv, error: pvErr } = await supabase
       .from('pickup_verifications')
       .select('*')
@@ -298,76 +399,10 @@ router.post('/:id/finalize', async (req, res, next) => {
       return res.status(409).json({ error: 'Record already generated — it is immutable' });
     }
 
-    // Load photos, photo buffers, and attempts in parallel
-    const [photosResult, attemptsResult] = await Promise.all([
-      supabase
-        .from('pickup_verification_photos')
-        .select('id, photo_type, storage_path, uploaded_at')
-        .eq('verification_id', pv.id)
-        .order('uploaded_at', { ascending: true }),
-      supabase
-        .from('pickup_checkin_attempts')
-        .select('*')
-        .eq('verification_id', pv.id)
-        .order('attempted_at', { ascending: true }),
-    ]);
+    const result = await finalizeRecord(supabase, pv);
+    if (!result) return res.status(409).json({ error: 'Record already generated — it is immutable' });
 
-    const photos = photosResult.data ?? [];
-    const attempts = attemptsResult.data ?? [];
-
-    // Download each photo from storage for embedding in the PDF
-    const photoBuffers = await Promise.all(
-      photos.map(async (p) => {
-        try {
-          const { data: blob, error: dlErr } = await supabase.storage
-            .from(PHOTO_BUCKET)
-            .download(p.storage_path);
-          if (dlErr || !blob) return Buffer.alloc(0);
-          return Buffer.from(await blob.arrayBuffer());
-        } catch {
-          return Buffer.alloc(0);
-        }
-      })
-    );
-
-    const generatedAt = new Date();
-    const pdfBuffer = await generatePickupRecordPDF({
-      verification: pv,
-      photos,
-      photoBuffers,
-      attempts,
-      recordId: pv.id,
-      generatedAt,
-    });
-
-    const pdfSha256 = createHash('sha256').update(pdfBuffer).digest('hex');
-
-    // Upload PDF to storage
-    const loadRef = (pv.load_ref || 'NOREF').replace(/\W/g, '');
-    const dateStr = generatedAt.toISOString().replace(/[-:]/g, '').replace('T', '_').slice(0, 15);
-    const storagePath = `${tenant}/${pv.id}/record_${loadRef}_${dateStr}.pdf`;
-
-    const { error: upErr } = await supabase.storage
-      .from(RECORD_BUCKET)
-      .upload(storagePath, pdfBuffer, { contentType: 'application/pdf', upsert: false });
-
-    if (upErr) throw upErr;
-
-    // Set record_hash + record_pdf_path (one-time write via immutability trigger)
-    const { error: dbErr } = await supabase
-      .from('pickup_verifications')
-      .update({ record_hash: pdfSha256, record_pdf_path: storagePath })
-      .eq('id', pv.id)
-      .eq('tenant_slug', tenant);
-
-    if (dbErr) throw dbErr;
-
-    res.json({
-      id: pv.id,
-      recordHash: pdfSha256,
-      recordPdfPath: storagePath,
-      generatedAt: generatedAt.toISOString(),
-    });
+    res.json({ id: pv.id, ...result });
   } catch (e) { next(e); }
 });
 
@@ -379,7 +414,7 @@ router.get('/:id/record', async (req, res, next) => {
 
     const { data: pv, error: pvErr } = await supabase
       .from('pickup_verifications')
-      .select('id, record_hash, record_pdf_path, load_ref, tenant_slug')
+      .select('id, record_hash, record_pdf_path, load_ref, vetting_log_id, tenant_slug')
       .eq('id', req.params.id)
       .eq('tenant_slug', tenant)
       .single();
@@ -396,9 +431,18 @@ router.get('/:id/record', async (req, res, next) => {
 
     const buf = Buffer.from(await blob.arrayBuffer());
 
-    // Integrity check
+    // Integrity check — composite hash includes vetting cert fingerprint if linked
     if (pv.record_hash) {
-      const computed = createHash('sha256').update(buf).digest('hex');
+      let vettingSha = null;
+      if (pv.vetting_log_id) {
+        const { data: vl } = await supabase.from('vetting_logs')
+          .select('pdf_sha256').eq('id', pv.vetting_log_id).single();
+        vettingSha = vl?.pdf_sha256 || null;
+      }
+      const hashInput = vettingSha
+        ? Buffer.concat([buf, Buffer.from(vettingSha)])
+        : buf;
+      const computed = createHash('sha256').update(hashInput).digest('hex');
       if (computed !== pv.record_hash) {
         console.warn(`[PICKUP-RECORD] SHA-256 mismatch for ${pv.id}`);
         return res.status(500).json({ error: 'Record integrity check failed — file may have been tampered with' });

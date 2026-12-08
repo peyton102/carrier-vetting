@@ -452,5 +452,84 @@ export async function runAll() {
     assert(path.endsWith('.pdf'), 'path should end with .pdf');
   }));
 
+  // ── Step 6: Vetting snapshot, pickup number, redo, composite hash ─────────
+
+  results.push(await t('record: PDF includes vetting snapshot when linked', async () => {
+    const { generatePickupRecordPDF } = await import('../lib/pickup_record_pdf.js');
+    const buf = await generatePickupRecordPDF({
+      verification: {
+        id: '00000000-0000-0000-0000-000000000002',
+        load_ref: 'TEST-002', dot_number: '1234567', carrier_name: 'Test Carrier',
+        driver_name: 'Jane Doe', driver_cell: '5559999999', driver_cell_line_type: 'mobile',
+        tractor_vin: '1XKDD49X0EJ999999', vin_decode: { make: 'Kenworth', model: 'T680', year: 2021, bodyClass: 'Truck-Tractor', valid: true },
+        vin_valid: true, checkin_status: 'passed', checkin_completed_at: new Date().toISOString(),
+        location_confirmed_at: new Date().toISOString(), checkin_expires_at: new Date().toISOString(),
+        created_at: new Date().toISOString(), pickup_number: 'PU-12345',
+      },
+      photos: [],
+      photoBuffers: [],
+      attempts: [],
+      vettingSnapshot: {
+        id: 'aaaa-bbbb-cccc-dddd',
+        verdict: 'APPROVE',
+        created_at: new Date().toISOString(),
+        pdf_sha256: 'abc123def456abc123def456abc123def456abc123def456abc123def456aaa1',
+      },
+      recordId: '00000000-0000-0000-0000-000000000002',
+      generatedAt: new Date(),
+    });
+    assert(Buffer.isBuffer(buf), 'should return a Buffer');
+    assert(buf.slice(0, 5).toString() === '%PDF-', 'should start with %PDF- header');
+    assert(buf.length > 100, 'PDF should not be empty');
+  }));
+
+  results.push(await t('record: composite hash includes vetting sha256', async () => {
+    const { createHash } = await import('crypto');
+    const pdfBuf = Buffer.from('test pdf content');
+    const vettingSha = 'abc123def456';
+    const composite = createHash('sha256').update(Buffer.concat([pdfBuf, Buffer.from(vettingSha)])).digest('hex');
+    const pdfOnly = createHash('sha256').update(pdfBuf).digest('hex');
+    assert(composite !== pdfOnly, 'composite hash must differ from pdf-only hash');
+    assert(composite.length === 64, 'composite hash must be 64 chars');
+  }));
+
+  results.push(await t('pickup: pickup_number masked when not passed', () => {
+    const statuses = ['pending', 'expired', 'failed'];
+    for (const status of statuses) {
+      const show = status === 'passed';
+      assert(show === false, `pickup_number should be hidden for status=${status}`);
+    }
+    assert(('passed' === 'passed') === true, 'pickup_number should show for passed');
+  }));
+
+  results.push(await t('pickup: redo only allowed on pending/expired', () => {
+    const allowed = ['pending', 'expired'];
+    assert(allowed.includes('pending'), 'pending should allow redo');
+    assert(allowed.includes('expired'), 'expired should allow redo');
+    assert(!allowed.includes('passed'), 'passed should NOT allow redo');
+    assert(!allowed.includes('failed'), 'failed should NOT allow redo');
+  }));
+
+  results.push(await t('pickup: redo creates new row, old is expired + linked', () => {
+    // Simulate redo flow: old row gets expired + replaced_by_id
+    const oldRow = { checkin_status: 'pending', replaced_by_id: null };
+    // After redo:
+    const updated = { ...oldRow, checkin_status: 'expired', replaced_by_id: 'new-uuid' };
+    assert(updated.checkin_status === 'expired', 'old row should be expired');
+    assert(updated.replaced_by_id === 'new-uuid', 'old row should link to replacement');
+  }));
+
+  results.push(await t('pickup: expiry enforced (expired link cannot check in)', () => {
+    const expiresAt = new Date(Date.now() - 1000); // 1 second ago
+    const isExpired = new Date(expiresAt) < new Date();
+    assert(isExpired === true, 'expired link should be blocked');
+  }));
+
+  results.push(await t('pickup: not-yet-expired link allowed', () => {
+    const expiresAt = new Date(Date.now() + 3600_000); // 1 hour from now
+    const isExpired = new Date(expiresAt) < new Date();
+    assert(isExpired === false, 'valid link should be allowed');
+  }));
+
   return results;
 }

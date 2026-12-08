@@ -54,6 +54,10 @@ router.put('/', async (req, res, next) => {
       mileage_per_unit_min:                      posInt(b.mileagePerUnitMin,    D.mileagePerUnitMin),
       mileage_per_unit_max:                      posInt(b.mileagePerUnitMax,    D.mileagePerUnitMax),
       drivers_per_truck_max:                     floatMin(b.driversPerTruckMax, D.driversPerTruckMax, 1),
+      pickup_geofence_miles:                     floatMin(b.pickupGeofenceMiles, D.pickupGeofenceMiles, 0.5),
+      pickup_checkin_expiry_hours:               clamp(b.pickupCheckinExpiryHours, D.pickupCheckinExpiryHours, 1, 168),
+      mcs150_change_days:                        clamp(b.mcs150ChangeDays, D.mcs150ChangeDays, 1, 365),
+      mcs150_change_action:                      oneOf(b.mcs150ChangeAction, D.mcs150ChangeAction, ['hold', 'note', 'off']),
       updated_at:                                new Date().toISOString(),
     };
 

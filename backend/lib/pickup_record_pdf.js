@@ -44,13 +44,14 @@ const PHOTO_LABELS = {
  * @param {object[]} opts.photos      — pickup_verification_photos rows
  * @param {Buffer[]} opts.photoBuffers — photo image buffers, same order as opts.photos
  * @param {object[]} opts.attempts    — pickup_checkin_attempts rows
+ * @param {object|null} opts.vettingSnapshot — { id, verdict, created_at, pdf_sha256 } from vetting_logs
  * @param {string} opts.recordId      — verification UUID
  * @param {Date} opts.generatedAt
  * @returns {Promise<Buffer>}
  */
 export function generatePickupRecordPDF(opts) {
   return new Promise((resolve, reject) => {
-    const { verification: v, photos, photoBuffers, attempts, recordId, generatedAt } = opts;
+    const { verification: v, photos, photoBuffers, attempts, vettingSnapshot, recordId, generatedAt } = opts;
 
     const doc = new PDFDocument({ size: 'LETTER', margins: { top: 50, bottom: 50, left: 55, right: 55 } });
     const chunks = [];
@@ -100,6 +101,22 @@ export function generatePickupRecordPDF(opts) {
     dataRow('Carrier Name', v.carrier_name);
     dataRow('Pickup Address', v.pickup_address);
     if (v.pickup_lat != null) dataRow('Pickup Coordinates', `${v.pickup_lat}, ${v.pickup_lng}`);
+
+    // ── Vetting Snapshot ──────────────────────────────────────────────
+    if (vettingSnapshot) {
+      sectionHeader('Linked Vetting Certificate');
+      dataRow('Vetting Record ID', vettingSnapshot.id);
+      dataRow('Verdict', vettingSnapshot.verdict);
+      dataRow('Vetting Date', fmtTs(vettingSnapshot.created_at));
+      if (vettingSnapshot.pdf_sha256) {
+        dataRow('Certificate SHA-256', vettingSnapshot.pdf_sha256);
+      }
+    }
+
+    // ── Pickup Number ───────────────────────────────────────────────
+    if (v.pickup_number) {
+      dataRow('Pickup Number', v.pickup_number);
+    }
 
     // ── Driver & Equipment ────────────────────────────────────────────
     sectionHeader('Driver & Equipment');

@@ -362,6 +362,71 @@ export default function Settings({ settings, onSave }) {
           </div>
         </div>
 
+        {/* ── MCS-150 Contact Change ── */}
+        <div style={s.card}>
+          <div style={s.cardHead}>MCS-150 Contact Change Detection</div>
+          <p style={{ fontSize: 12, color: '#475569', marginTop: 0, marginBottom: 16 }}>
+            Flag carriers whose FMCSA contact information was recently changed — a potential identity-theft signal.
+          </p>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px 20px' }}>
+            <div>
+              <label style={s.label}>Lookback window (days)</label>
+              <input
+                type="number" min={1} max={365}
+                value={form.mcs150ChangeDays ?? ''}
+                onChange={e => set('mcs150ChangeDays', parseInt(e.target.value, 10))}
+                style={{ ...s.input, width: 100 }}
+              />
+              <p style={{ fontSize: 11, color: '#475569', margin: '4px 0 0' }}>
+                Changes detected within this many days trigger a flag. Default: 60.
+              </p>
+            </div>
+            <div>
+              <label style={s.label}>Action</label>
+              <select
+                value={form.mcs150ChangeAction ?? 'hold'}
+                onChange={e => set('mcs150ChangeAction', e.target.value)}
+                style={s.select}
+              >
+                <option value="hold">Hold (manager review)</option>
+                <option value="note">Note only (no Hold)</option>
+                <option value="off">Off (disabled)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* ── Pickup Verification Settings ── */}
+        <div style={s.card}>
+          <div style={s.cardHead}>Pickup Verification</div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px 20px' }}>
+            <div>
+              <label style={s.label}>Geofence radius (miles)</label>
+              <input
+                type="number" min={0.5} step={0.5}
+                value={form.pickupGeofenceMiles ?? ''}
+                onChange={e => set('pickupGeofenceMiles', parseFloat(e.target.value))}
+                style={{ ...s.input, width: 100 }}
+              />
+              <p style={{ fontSize: 11, color: '#475569', margin: '4px 0 0' }}>
+                Driver must be within this distance of the pickup address. Default: 5 miles.
+              </p>
+            </div>
+            <div>
+              <label style={s.label}>Check-in link expiry (hours)</label>
+              <input
+                type="number" min={1} max={168}
+                value={form.pickupCheckinExpiryHours ?? ''}
+                onChange={e => set('pickupCheckinExpiryHours', parseInt(e.target.value, 10))}
+                style={{ ...s.input, width: 100 }}
+              />
+              <p style={{ fontSize: 11, color: '#475569', margin: '4px 0 0' }}>
+                Check-in link expires after this many hours. Default: 24.
+              </p>
+            </div>
+          </div>
+        </div>
+
         {/* ── Alert Recipients ── */}
         <div style={s.card}>
           <div style={s.cardHead}>Monitoring Alert Recipients</div>

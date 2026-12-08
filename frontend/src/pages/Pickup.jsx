@@ -56,6 +56,7 @@ export default function Pickup() {
     loadRef: '', dotNumber: '', carrierName: '',
     driverName: '', driverCell: '', tractorVin: '',
     tractorUnit: '', trailerNumber: '', pickupAddress: '',
+    pickupNumber: '',
   });
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState(null);
@@ -66,6 +67,8 @@ export default function Pickup() {
   const [attempts, setAttempts] = useState([]);
   const [failing, setFailing] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [redoing, setRedoing] = useState(false);
+  const [redoForm, setRedoForm] = useState(null); // { driverName, driverCell, tractorVin, tractorUnit, trailerNumber }
 
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }));
 
@@ -92,7 +95,7 @@ export default function Pickup() {
       const data = await res.json();
       if (!res.ok) { setError(data.error || 'Failed'); return; }
       setResult(data);
-      setForm({ loadRef: '', dotNumber: '', carrierName: '', driverName: '', driverCell: '', tractorVin: '', tractorUnit: '', trailerNumber: '', pickupAddress: '' });
+      setForm({ loadRef: '', dotNumber: '', carrierName: '', driverName: '', driverCell: '', tractorVin: '', tractorUnit: '', trailerNumber: '', pickupAddress: '', pickupNumber: '' });
       loadList();
     } catch (err) { setError(err.message); }
     finally { setSubmitting(false); }
@@ -149,11 +152,34 @@ export default function Pickup() {
     } catch { /* ignore */ }
   }
 
+  async function handleRedo(id) {
+    if (!redoForm) return;
+    setRedoing(true);
+    try {
+      const res = await fetch(`/api/pickup/${id}/redo`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(redoForm),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setRedoForm(null);
+        setDetail(null);
+        setAttempts([]);
+        loadList();
+        viewDetail(data.id);
+      }
+    } catch { /* ignore */ }
+    setRedoing(false);
+  }
+
+  function copyText(text) {
+    try { navigator.clipboard.writeText(text); } catch { /* fallback */ }
+  }
+
   const checkinLink = (token) => `${window.location.origin}/checkin/${token}`;
 
-  async function copyLink(token) {
-    try { await navigator.clipboard.writeText(checkinLink(token)); } catch { /* fallback */ }
-  }
+  function copyLink(token) { copyText(checkinLink(token)); }
 
   return (
     <div style={{ maxWidth: 900, margin: '0 auto', padding: 20 }}>
@@ -168,6 +194,7 @@ export default function Pickup() {
             <div><label style={label}>DOT Number *</label><input style={input} value={form.dotNumber} onChange={set('dotNumber')} required /></div>
             <div><label style={label}>Carrier Name</label><input style={input} value={form.carrierName} onChange={set('carrierName')} /></div>
             <div><label style={label}>Pickup Address</label><input style={input} value={form.pickupAddress} onChange={set('pickupAddress')} placeholder="123 Main St, City, ST 12345" /></div>
+            <div><label style={label}>Pickup Number</label><input style={input} value={form.pickupNumber} onChange={set('pickupNumber')} placeholder="Hidden until check-in passes" /></div>
           </div>
 
           <div style={{ borderTop: '1px solid #e2e8f0', margin: '16px 0', paddingTop: 14 }}>
@@ -237,6 +264,11 @@ export default function Pickup() {
                   ['Tractor Unit', detail.tractor_unit],
                   ['Trailer #', detail.trailer_number],
                   ['Pickup Address', detail.pickup_address],
+                  ['Pickup #', null, detail.pickup_number
+                    ? (detail.checkin_status === 'passed'
+                      ? <span key="pn"><code style={{ fontSize: 12 }}>{detail.pickup_number}</code> <button onClick={() => copyText(detail.pickup_number)} style={{ ...btn('#e2e8f0', '#334155'), padding: '2px 8px', fontSize: 11 }}>Copy</button></span>
+                      : <span key="pn" style={{ color: '#94a3b8' }}>{'*'.repeat(detail.pickup_number.length)} <Badge type="gray">hidden until passed</Badge></span>)
+                    : null],
                   ['Check-in Status', null, statusBadge(detail.checkin_status)],
                   ['Check-in Link', null, <span key="cl"><code style={{ fontSize: 11 }}>{checkinLink(detail.checkin_token)}</code> <button onClick={() => copyLink(detail.checkin_token)} style={{ ...btn('#e2e8f0', '#334155'), padding: '2px 8px', fontSize: 11 }}>Copy</button></span>],
                   ...(detail.checkin_completed_at ? [
@@ -301,9 +333,16 @@ export default function Pickup() {
               </div>
             )}
 
+            {/* ── Replaced-by link ── */}
+            {detail.replaced_by_id && (
+              <div style={{ marginTop: 12, padding: '8px 12px', background: '#f1f5f9', borderRadius: 6, fontSize: 12, color: '#475569' }}>
+                Replaced by: <button onClick={() => viewDetail(detail.replaced_by_id)} style={{ ...btn('#e2e8f0', '#1e40af'), padding: '2px 8px', fontSize: 11 }}>View replacement</button>
+              </div>
+            )}
+
             {/* ── Mark Failed button (only for pending verifications) ── */}
             {detail.checkin_status === 'pending' && (
-              <div style={{ marginTop: 16, borderTop: '1px solid #e2e8f0', paddingTop: 12 }}>
+              <div style={{ marginTop: 16, borderTop: '1px solid #e2e8f0', paddingTop: 12, display: 'flex', gap: 8 }}>
                 <button
                   onClick={() => markFailed(detail.id)}
                   disabled={failing}
@@ -311,6 +350,37 @@ export default function Pickup() {
                 >
                   {failing ? 'Marking…' : 'Mark as Failed'}
                 </button>
+              </div>
+            )}
+
+            {/* ── Redo Check-in (pending/expired, not already replaced) ── */}
+            {['pending', 'expired'].includes(detail.checkin_status) && !detail.replaced_by_id && (
+              <div style={{ marginTop: 12, borderTop: '1px solid #e2e8f0', paddingTop: 12 }}>
+                {!redoForm ? (
+                  <button
+                    onClick={() => setRedoForm({ driverName: detail.driver_name, driverCell: detail.driver_cell, tractorVin: detail.tractor_vin, tractorUnit: detail.tractor_unit || '', trailerNumber: detail.trailer_number || '' })}
+                    style={{ ...btn('#475569'), padding: '8px 16px', fontSize: 13 }}
+                  >
+                    Redo Check-in (substitute driver/truck)
+                  </button>
+                ) : (
+                  <div style={{ background: '#f8fafc', borderRadius: 8, padding: 12, border: '1px solid #e2e8f0' }}>
+                    <div style={{ fontSize: 13, fontWeight: 700, color: '#475569', marginBottom: 8 }}>New Driver & Equipment</div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px 12px', fontSize: 12 }}>
+                      <div><label style={label}>Driver Name *</label><input style={input} value={redoForm.driverName} onChange={e => setRedoForm(f => ({...f, driverName: e.target.value}))} /></div>
+                      <div><label style={label}>Driver Cell *</label><input style={input} value={redoForm.driverCell} onChange={e => setRedoForm(f => ({...f, driverCell: e.target.value}))} /></div>
+                      <div style={{ gridColumn: 'span 2' }}><label style={label}>Tractor VIN *</label><input style={input} value={redoForm.tractorVin} onChange={e => setRedoForm(f => ({...f, tractorVin: e.target.value}))} /></div>
+                      <div><label style={label}>Tractor Unit</label><input style={input} value={redoForm.tractorUnit} onChange={e => setRedoForm(f => ({...f, tractorUnit: e.target.value}))} /></div>
+                      <div><label style={label}>Trailer #</label><input style={input} value={redoForm.trailerNumber} onChange={e => setRedoForm(f => ({...f, trailerNumber: e.target.value}))} /></div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                      <button onClick={() => handleRedo(detail.id)} disabled={redoing} style={{ ...btn(redoing ? '#e2e8f0' : '#f97316', redoing ? '#94a3b8' : '#fff'), padding: '7px 14px', fontSize: 12 }}>
+                        {redoing ? 'Creating…' : 'Create New Check-in'}
+                      </button>
+                      <button onClick={() => setRedoForm(null)} style={{ ...btn('#f1f5f9', '#475569'), padding: '7px 14px', fontSize: 12 }}>Cancel</button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

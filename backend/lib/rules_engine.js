@@ -610,18 +610,27 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
     }
   }
 
-  // FMCSA contact info change (60-day append-only log)
+  // FMCSA contact info change (configurable lookback + action)
   // firstSeen is informational only — cert note, no HOLD
-  if (d.fmcsaContactChange?.recentChanges?.length > 0) {
-    const { recentChanges, mcs150Recent, mcs150Date } = d.fmcsaContactChange;
-    const changeLines = recentChanges.map(c => {
-      const when = new Date(c.detected_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-      return `${c.field_label} changed ${when}: "${c.old_value ?? ''}" -> "${c.new_value ?? ''}"`;
-    });
-    let msg = `FMCSA contact info changed in the last 60 days: ${changeLines.join('; ')} — confirm carrier identity before booking`;
-    if (mcs150Recent && mcs150Date) msg += `; MCS-150 also updated ${mcs150Date}`;
-    msg += `. Report suspicious activity: ${FMCSA_COMPLAINT_URL}`;
-    yellow.push(msg);
+  {
+    const changeDays   = parseInt(cfg.mcs150ChangeDays, 10)   || 60;
+    const changeAction = cfg.mcs150ChangeAction               || 'hold';
+    if (changeAction !== 'off' && d.fmcsaContactChange?.recentChanges?.length > 0) {
+      const { recentChanges, mcs150Recent, mcs150Date } = d.fmcsaContactChange;
+      const cutoff = new Date(Date.now() - changeDays * 24 * 60 * 60 * 1000);
+      const recent = recentChanges.filter(c => new Date(c.detected_at) >= cutoff);
+      if (recent.length > 0) {
+        const changeLines = recent.map(c => {
+          const when = new Date(c.detected_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+          return `${c.field_label} changed ${when}: "${c.old_value ?? ''}" -> "${c.new_value ?? ''}"`;
+        });
+        let msg = `FMCSA contact info changed in the last ${changeDays} days: ${changeLines.join('; ')} — confirm carrier identity before booking`;
+        if (mcs150Recent && mcs150Date) msg += `; MCS-150 also updated ${mcs150Date}`;
+        msg += `. Report suspicious activity: ${FMCSA_COMPLAINT_URL}`;
+        if (changeAction === 'hold') yellow.push(msg);
+        else notes.push(msg);
+      }
+    }
   }
 
   // Inspection volume safeguard

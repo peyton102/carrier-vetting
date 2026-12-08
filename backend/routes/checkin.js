@@ -21,6 +21,7 @@ import { createClient } from '@supabase/supabase-js';
 import { randomUUID } from 'crypto';
 import { distanceMiles } from '../lib/geocode.js';
 import { fetchSettings } from '../lib/settings.js';
+import { finalizeRecord } from '../lib/pickup_finalize.js';
 
 const PHOTO_BUCKET   = 'pickup-verification-photos';
 const ALLOWED_PHOTO_TYPES = new Set(['cdl', 'cab_door', 'license_plate', 'trailer']);
@@ -139,6 +140,21 @@ async function tryAutoPass(supabase, verificationId) {
     console.warn('[CHECKIN] Auto-pass failed:', error.message);
     return false;
   }
+
+  // Auto-generate the immutable load record (non-blocking — don't fail the check-in)
+  try {
+    const { data: fullPv } = await supabase
+      .from('pickup_verifications')
+      .select('*')
+      .eq('id', verificationId)
+      .single();
+    if (fullPv && !fullPv.record_hash) {
+      await finalizeRecord(supabase, fullPv);
+    }
+  } catch (e) {
+    console.warn('[CHECKIN] Auto-finalize failed (non-blocking):', e.message);
+  }
+
   return true;
 }
 
