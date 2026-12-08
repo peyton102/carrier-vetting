@@ -418,9 +418,10 @@ async function _chameleonCore(dot, tenantSlug, supabase, cfg) {
   ]);
   console.log(`[TIMING][CHAM] DOT ${dot}: Supabase cache + DLS read (parallel): ${ms(t)}`);
 
+  const cachedVersion = parseInt(cached?.result?.cacheVersion, 10) || 0;
   if (cached &&
       (Date.now() - new Date(cached.pulled_at).getTime()) < CACHE_TTL_MS &&
-      cached.result?.cacheVersion === CACHE_VERSION) {
+      cachedVersion >= 3) {
     const latestLoad = newestLoad?.last_verified_at;
     if (latestLoad && latestLoad > cached.pulled_at) {
       console.log(`[TIMING][CHAM] DOT ${dot}: cache STALE — enforcement refreshed after cache (${latestLoad} > ${cached.pulled_at})`);
@@ -608,9 +609,9 @@ async function _chameleonCore(dot, tenantSlug, supabase, cfg) {
                      e?.code === 'ECONNRESET'  || e?.code === 'ENOTFOUND' ||
                      e?.code === 'ECONNREFUSED';
 
-    // Census fallback: if we have a cached result with census data (fmcsaRegisteredEmail),
-    // return it so the identity check still works — only chameleon matches are stale.
-    // This prevents spurious "census unreachable" HOLDs on transient Socrata failures.
+    // Census fallback: if we have a cached result (v3 or v4) with census data
+    // (fmcsaRegisteredEmail), return it so the identity check still works — only
+    // chameleon matches are stale. Prevents spurious "census unreachable" HOLDs.
     if (cached?.result?.fmcsaRegisteredEmail != null) {
       const cr = cached.result;
       console.log(`[CHAMELEON] DOT ${dot}: live failed, falling back to cached census from ${cached.pulled_at}`);
