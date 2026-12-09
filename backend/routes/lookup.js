@@ -153,6 +153,16 @@ router.post('/', requireActive, async (req, res, next) => {
         if (fmcsa.sourceErrors?.authorityGrantDate) {
           delete fmcsa.sourceErrors.authorityGrantDate;
         }
+      } else if (socrata.noGrantedRows && (fmcsa.authorityStatus ?? '').toLowerCase().startsWith('active')) {
+        // Legacy carrier: active authority but AuthHist has no GRANTED row (predates dataset).
+        fmcsa.authorityGrantDate = 'Before 1926-06-16';
+        fmcsa._legacyAuthority = true;
+        if (!fmcsa.filledFields?.includes('authorityGrantDate')) {
+          fmcsa.filledFields = [...(fmcsa.filledFields ?? []), 'authorityGrantDate'];
+        }
+        if (fmcsa.sourceErrors?.authorityGrantDate) {
+          delete fmcsa.sourceErrors.authorityGrantDate;
+        }
       } else if (socrata.error) {
         fmcsa.sourceErrors = fmcsa.sourceErrors ?? {};
         fmcsa.sourceErrors.authorityGrantDate = socrata.error;
