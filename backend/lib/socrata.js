@@ -15,12 +15,16 @@ export function socrataHeaders() {
   return {};
 }
 
+// Backoff schedule (seconds) for retries — patient enough for Socrata rate limiting.
+// 6 attempts total (1 initial + 5 retries): 5s, 15s, 30s, 60s, 120s.
+const BACKOFF_SCHEDULE = [5, 15, 30, 60, 120];
+
 /**
  * Fetch a Socrata URL with automatic retry on 429 / 5xx / network errors.
  *
  * Options:
  *   timeoutMs  — per-attempt AbortSignal.timeout  (default 30 000)
- *   retries    — max retry count after first attempt (default 3)
+ *   retries    — max retry count after first attempt (default 5)
  *   tag        — log prefix, e.g. '[SMS]'
  *   label      — human description appended to log lines
  *   fatal      — if true (default), throw after all retries exhausted;
@@ -29,7 +33,7 @@ export function socrataHeaders() {
 export async function socrataFetch(url, opts = {}) {
   const {
     timeoutMs = 30_000,
-    retries   = 3,
+    retries   = 5,
     tag       = '',
     label     = '',
     fatal     = true,
@@ -48,9 +52,10 @@ export async function socrataFetch(url, opts = {}) {
       // Respect Retry-After on 429
       if (res.status === 429) {
         const retryAfter = parseInt(res.headers.get('Retry-After') || '0', 10);
-        const delay = Math.max(retryAfter * 1000, 2000 * 2 ** attempt);
+        const scheduleDelay = (BACKOFF_SCHEDULE[attempt] ?? 120) * 1000;
+        const delay = retryAfter > 0 ? Math.max(retryAfter * 1000, scheduleDelay) : scheduleDelay;
         if (attempt < retries) {
-          console.warn(`${tag} 429 rate-limited${label ? ' ' + label : ''} — retry ${attempt + 1} in ${(delay / 1000).toFixed(1)}s`);
+          console.warn(`${tag} 429 rate-limited${label ? ' ' + label : ''} — retry ${attempt + 1}/${retries} in ${(delay / 1000).toFixed(0)}s`);
           await new Promise(r => setTimeout(r, delay));
           continue;
         }
@@ -60,9 +65,9 @@ export async function socrataFetch(url, opts = {}) {
 
       // Retry on 5xx
       if (res.status >= 500) {
-        const delay = 2000 * 2 ** attempt;
+        const delay = (BACKOFF_SCHEDULE[attempt] ?? 120) * 1000;
         if (attempt < retries) {
-          console.warn(`${tag} HTTP ${res.status}${label ? ' ' + label : ''} — retry ${attempt + 1} in ${(delay / 1000).toFixed(1)}s`);
+          console.warn(`${tag} HTTP ${res.status}${label ? ' ' + label : ''} — retry ${attempt + 1}/${retries} in ${(delay / 1000).toFixed(0)}s`);
           await new Promise(r => setTimeout(r, delay));
           continue;
         }
@@ -78,9 +83,9 @@ export async function socrataFetch(url, opts = {}) {
       return res;
     } catch (err) {
       // Network / timeout errors are retryable
-      const delay = 2000 * 2 ** attempt;
+      const delay = (BACKOFF_SCHEDULE[attempt] ?? 120) * 1000;
       if (attempt < retries) {
-        console.warn(`${tag} ${err.message}${label ? ' ' + label : ''} — retry ${attempt + 1} in ${(delay / 1000).toFixed(1)}s`);
+        console.warn(`${tag} ${err.message}${label ? ' ' + label : ''} — retry ${attempt + 1}/${retries} in ${(delay / 1000).toFixed(0)}s`);
         await new Promise(r => setTimeout(r, delay));
         lastErr = err;
         continue;
@@ -91,4 +96,13 @@ export async function socrataFetch(url, opts = {}) {
 
   if (fatal) throw lastErr;
   return null;
+}
+
+/**
+ * Log once at startup whether X-App-Token is configured.
+ * Call this from cron entry points so the operator knows the token is active.
+ */
+export function logSocrataTokenStatus(tag = '') {
+  const hasToken = !!process.env.SOCRATA_APP_TOKEN;
+  console.log(`${tag} Socrata X-App-Token: ${hasToken ? 'YES (configured)' : 'NO — requests will be throttled'}`);
 }

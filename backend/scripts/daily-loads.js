@@ -13,12 +13,14 @@ import {
   refreshAuthorityCache,
   runPostRefreshChecks,
 } from '../lib/monitor.js';
+import { logSocrataTokenStatus } from '../lib/socrata.js';
 
 const supabase = createClient(
   process.env.SUPABASE_URL,
   process.env.SUPABASE_SERVICE_ROLE_KEY,
 );
 
+logSocrataTokenStatus('[DAILY]');
 console.log('[DAILY] Starting enforcement table refresh…');
 
 const steps = [

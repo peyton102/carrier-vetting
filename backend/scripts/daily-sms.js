@@ -14,6 +14,7 @@ import 'dotenv/config';
 import { createClient } from '@supabase/supabase-js';
 import { withLoadTimeout } from '../lib/monitor.js';
 import { refreshSmsBasicEstimates } from '../lib/sms_refresh.js';
+import { logSocrataTokenStatus } from '../lib/socrata.js';
 
 const dryRun = process.env.DRY_RUN === 'true';
 
@@ -22,6 +23,7 @@ const supabase = createClient(
   process.env.SUPABASE_SERVICE_ROLE_KEY,
 );
 
+logSocrataTokenStatus('[DAILY-SMS]');
 console.log(`[DAILY-SMS] Starting SMS basic estimates refresh${dryRun ? ' (DRY RUN)' : ''}…`);
 
 // 30-minute timeout — dataset is large (~674K rows + census lookups)
