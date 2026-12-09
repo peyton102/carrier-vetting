@@ -635,7 +635,7 @@ export async function fetchSocrataGrantDate(dot) {
           ? `Authority reinstated on ${reinstatement.reinstatedDate} after a lapse, verify carrier`
           : null;
         console.log(`[TIMING][AUTH-HIST] DB cache hit for DOT ${dot}: ${ms(t)}`);
-        return { date: grantDate, error: null, reinstatementNote, reinstatement, fromCache: true, noGrantedRows: !grantDate };
+        return { date: grantDate, error: null, reinstatementNote, reinstatement, fromCache: true };
       }
       console.log(`[AUTH-HIST] DB cache stale for DOT ${dot} (${Math.round(age / 3600000)}h old), trying Socrata`);
     }
@@ -726,7 +726,7 @@ export async function fetchSocrataGrantDate(dot) {
       ? `Authority reinstated on ${reinstatement.reinstatedDate} after a lapse, verify carrier`
       : null;
 
-    return { date: grantDate, error: null, reinstatementNote, reinstatement, noGrantedRows: !grantDate };
+    return { date: grantDate, error: null, reinstatementNote, reinstatement };
   } catch (e) {
     const isTimeout = e?.name === 'TimeoutError' || e?.name === 'AbortError';
     const reason    = isTimeout ? 'Socrata timeout' : e.message;

@@ -2,8 +2,7 @@
   "_comment": "Golden expected verdicts for carrier-vetting pipeline. keyReasons are substring-matched against reasons+warnings+notes.",
   "288155": {
     "name": "DAYBREAK EXPRESS INC",
-    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met", "Authority predates FMCSA"],
-               "absentReasons": ["could not be retrieved"],
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"],
                "pdfContains": ["Estimated, FMCSA SMS Nov 2026", "SaferWatch not connected. BASICs and drug/alcohol estimated from FMCSA SMS data; cargo insurance not reviewed.", "informational only, not used in verdict"],
                "pdfNotContains": ["(Torevez)"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }

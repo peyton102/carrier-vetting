@@ -508,13 +508,6 @@ async function runPipeline(dot, mode, fixtureDir) {
           fmcsa.filledFields = [...(fmcsa.filledFields ?? []), 'authorityGrantDate'];
         }
         if (fmcsa.sourceErrors?.authorityGrantDate) delete fmcsa.sourceErrors.authorityGrantDate;
-      } else if (socrata.noGrantedRows && (fmcsa.authorityStatus ?? '').toLowerCase().startsWith('active')) {
-        fmcsa.authorityGrantDate = 'Before 1926-06-16';
-        fmcsa._legacyAuthority = true;
-        if (!fmcsa.filledFields?.includes('authorityGrantDate')) {
-          fmcsa.filledFields = [...(fmcsa.filledFields ?? []), 'authorityGrantDate'];
-        }
-        if (fmcsa.sourceErrors?.authorityGrantDate) delete fmcsa.sourceErrors.authorityGrantDate;
       } else if (socrata.error) {
         fmcsa.sourceErrors = fmcsa.sourceErrors ?? {};
         fmcsa.sourceErrors.authorityGrantDate = socrata.error;
@@ -719,15 +712,6 @@ export default async function goldenTests() {
             }
           }
 
-          // Absent reasons check — these strings must NOT appear in reasons/warnings/notes
-          if (expected.absentReasons) {
-            const allText = [...actual.reasons, ...(actual.warnings || []), ...(actual.notes || [])].join(' | ');
-            for (const ar of expected.absentReasons) {
-              assert(!allText.toLowerCase().includes(ar.toLowerCase()),
-                `unexpected reason "${ar}" found in:\n  reasons: ${JSON.stringify(actual.reasons)}\n  warnings: ${JSON.stringify(actual.warnings)}\n  notes: ${JSON.stringify(actual.notes)}`);
-            }
-          }
-
           // PDF must render
           assert(actual.pdfOk, 'PDF generation failed');
 
@@ -801,14 +785,6 @@ export default async function goldenTests() {
               const allText = [...actual.reasons, ...(actual.warnings || []), ...(actual.notes || [])].join(' | ');
               assert(allText.toLowerCase().includes(kr.toLowerCase()),
                 `missing key reason "${kr}" in:\n  reasons: ${JSON.stringify(actual.reasons)}\n  warnings: ${JSON.stringify(actual.warnings)}\n  notes: ${JSON.stringify(actual.notes)}`);
-            }
-          }
-
-          if (expected.absentReasons) {
-            const allText = [...actual.reasons, ...(actual.warnings || []), ...(actual.notes || [])].join(' | ');
-            for (const ar of expected.absentReasons) {
-              assert(!allText.toLowerCase().includes(ar.toLowerCase()),
-                `unexpected reason "${ar}" found in:\n  reasons: ${JSON.stringify(actual.reasons)}\n  warnings: ${JSON.stringify(actual.warnings)}\n  notes: ${JSON.stringify(actual.notes)}`);
             }
           }
 

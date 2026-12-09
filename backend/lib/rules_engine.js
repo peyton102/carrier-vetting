@@ -256,9 +256,6 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
   if (srcErr.authorityGrantDate) {
     notes.push('Authority grant date could not be retrieved — authority age not reviewed');
   }
-  if (d.legacyAuthority) {
-    notes.push("Authority predates FMCSA's open authority history — age check passed");
-  }
   const srcFails = d.lookupSourceFailures ?? [];
   for (const src of srcFails) {
     notes.push(`${src} was unavailable during lookup — ${src}-sourced fields were not reviewed`);
@@ -307,8 +304,7 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
   const runBASICChecks = hasBASICData;
 
   // ── Authority age ─────────────────────────────────────────────────────────
-  // "Before YYYY-MM-DD" = legacy authority predating AuthHist — always passes age check
-  const authorityDays = d.authorityGrantDate && !d.legacyAuthority
+  const authorityDays = d.authorityGrantDate
     ? Math.floor((Date.now() - new Date(d.authorityGrantDate).getTime()) / 86_400_000)
     : null;
 
