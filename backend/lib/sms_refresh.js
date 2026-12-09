@@ -79,7 +79,7 @@ async function fetchSmsCompact(tag) {
     const qs = new URLSearchParams({ $limit: String(limit), $offset: String(offset), $order: 'dot_number' });
     const url = `${SOCRATA_BASE}/${SMS_DS}.json?${qs}`;
     const res = await socrataFetch(url, {
-      timeoutMs: 60_000, tag: `[${tag}]`, label: `SMS page offset=${offset}`,
+      mode: 'cron', timeoutMs: 60_000, tag: `[${tag}]`, label: `SMS page offset=${offset}`,
     });
     const page = await res.json();
     pageNum++;
@@ -99,7 +99,7 @@ async function fetchSmsCompact(tag) {
 
 async function fetchCount(dataset, tag) {
   const url = `${SOCRATA_BASE}/${dataset}.json?$select=count(*)`;
-  const res = await socrataFetch(url, { tag: `[${tag}]`, label: `count ${dataset}` });
+  const res = await socrataFetch(url, { mode: 'cron', tag: `[${tag}]`, label: `count ${dataset}` });
   const json = await res.json();
   return parseInt(json[0]?.count ?? '0', 10);
 }
@@ -133,7 +133,7 @@ async function fetchCensusSegments(smsDotSet, tag) {
     try {
       const url = `${SOCRATA_BASE}/${CENSUS_DS}.json?${select}&$order=dot_number&$limit=${PAGE}&$offset=${offset}`;
       const res = await socrataFetch(url, {
-        timeoutMs: 60_000, tag: `[${tag}]`, label: `census page offset=${offset}`,
+        mode: 'cron', timeoutMs: 60_000, tag: `[${tag}]`, label: `census page offset=${offset}`,
       });
       httpRequests++;
       page = await res.json();
@@ -268,7 +268,7 @@ export async function refreshSmsBasicEstimates(supabase, opts = {}) {
   try {
     const metaRes = await socrataFetch(
       `${SOCRATA_META}/${SMS_DS}.json`,
-      { timeoutMs: 10_000, tag: '[SMS]', label: 'metadata', fatal: false },
+      { mode: 'cron', timeoutMs: 10_000, tag: '[SMS]', label: 'metadata', fatal: false },
     );
     if (metaRes) {
       const { rowsUpdatedAt } = await metaRes.json();
