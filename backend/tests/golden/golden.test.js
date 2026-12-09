@@ -508,6 +508,12 @@ async function runPipeline(dot, mode, fixtureDir) {
           fmcsa.filledFields = [...(fmcsa.filledFields ?? []), 'authorityGrantDate'];
         }
         if (fmcsa.sourceErrors?.authorityGrantDate) delete fmcsa.sourceErrors.authorityGrantDate;
+        // If date came from earliest event (no GRANTED row), set a display label
+        if (socrata.earliestEventDate && !socrata.earliestEventReason?.toUpperCase()?.startsWith('GRANT')) {
+          const evtDate = new Date(socrata.earliestEventDate + 'T00:00:00');
+          const label = `At least since ${(evtDate.getMonth()+1).toString().padStart(2,'0')}/${evtDate.getDate().toString().padStart(2,'0')}/${evtDate.getFullYear()} (earliest FMCSA record: ${socrata.earliestEventReason})`;
+          fmcsa._authorityGrantDateLabel = label;
+        }
       } else if (socrata.error) {
         fmcsa.sourceErrors = fmcsa.sourceErrors ?? {};
         fmcsa.sourceErrors.authorityGrantDate = socrata.error;
@@ -572,7 +578,7 @@ async function runPipeline(dot, mode, fixtureDir) {
                      'driverInspections24mo','_basicSufficiency',
                      'insuranceHistoryNotReviewed','insuranceHistoryIncomplete','sourceErrors','lookupSourceFailures',
                      'nationalAvgOosCached','swNotConnected','authorityReinstatementNote',
-                     'authorityReinstatement','authorityDateMismatchNote',
+                     'authorityReinstatement','authorityDateMismatchNote','authorityGrantDateLabel',
                      'insuranceNoSocrataRows']) {
       if (serverFields[f] !== undefined) browserData[f] = serverFields[f];
     }

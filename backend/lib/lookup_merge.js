@@ -336,6 +336,10 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
   if (fmcsa?._authorityReinstatement) {
     serverFields.authorityReinstatement = fmcsa._authorityReinstatement;
   }
+  // Authority grant date label override (earliest event, no GRANTED row).
+  if (fmcsa?._authorityGrantDateLabel) {
+    serverFields.authorityGrantDateLabel = fmcsa._authorityGrantDateLabel;
+  }
 
   // ── Authority grant date: always labeled FMCSA when from Socrata ──────────
   // Even when SW is connected, FMCSA's earliest GRANTED date is authoritative.
@@ -689,7 +693,7 @@ export function applyToSubmission(savedLookup, browserBody) {
                    'driverInspections24mo','_basicSufficiency',
                    'insuranceHistoryNotReviewed','insuranceHistoryIncomplete','sourceErrors','lookupSourceFailures',
                    'nationalAvgOosCached','swNotConnected','authorityReinstatementNote',
-                   'authorityReinstatement','authorityDateMismatchNote',
+                   'authorityReinstatement','authorityDateMismatchNote','authorityGrantDateLabel',
                    'smsIsEstimated','smsDatasetAsOf','smsInformationalBasics',
                    'insuranceNoSocrataRows']) {
     if (serverFields[f] !== undefined) data[f] = serverFields[f];

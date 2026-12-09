@@ -3,8 +3,8 @@
   "288155": {
     "name": "DAYBREAK EXPRESS INC",
     "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"],
-               "pdfContains": ["Estimated, FMCSA SMS Nov 2026", "SaferWatch not connected. BASICs and drug/alcohol estimated from FMCSA SMS data; cargo insurance not reviewed.", "informational only, not used in verdict"],
-               "pdfNotContains": ["(Torevez)"] },
+               "pdfContains": ["At least since 12/04/2000", "Estimated, FMCSA SMS Nov 2026", "SaferWatch not connected. BASICs and drug/alcohol estimated from FMCSA SMS data; cargo insurance not reviewed.", "informational only, not used in verdict"],
+               "pdfNotContains": ["(Torevez)", "could not be retrieved"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "338323": {

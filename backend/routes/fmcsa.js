@@ -634,8 +634,10 @@ export async function fetchSocrataGrantDate(dot) {
         const reinstatementNote = reinstatement
           ? `Authority reinstated on ${reinstatement.reinstatedDate} after a lapse, verify carrier`
           : null;
+        const earliestEventDate = cached.earliest_event_date ?? null;
+        const earliestEventReason = cached.earliest_event_reason ?? null;
         console.log(`[TIMING][AUTH-HIST] DB cache hit for DOT ${dot}: ${ms(t)}`);
-        return { date: grantDate, error: null, reinstatementNote, reinstatement, fromCache: true };
+        return { date: grantDate || earliestEventDate || '', error: null, reinstatementNote, reinstatement, fromCache: true, earliestEventDate, earliestEventReason };
       }
       console.log(`[AUTH-HIST] DB cache stale for DOT ${dot} (${Math.round(age / 3600000)}h old), trying Socrata`);
     }
@@ -668,6 +670,18 @@ export async function fetchSocrataGrantDate(dot) {
       // Already sorted ASC by status_change_date
       const d = parseYmd(grantedRows[0].status_change_date);
       if (d) grantDate = d.toISOString().slice(0, 10);
+    }
+
+    // If no GRANTED row, use the earliest event of ANY reason as a lower bound.
+    // ~23% of active carriers have no GRANTED row (original grant predates AuthHist).
+    let earliestEventDate = null;
+    let earliestEventReason = null;
+    if (!grantDate && carrierRows.length > 0) {
+      const d = parseYmd(carrierRows[0].status_change_date);
+      if (d) {
+        earliestEventDate = d.toISOString().slice(0, 10);
+        earliestEventReason = carrierRows[0].reason ?? 'Unknown';
+      }
     }
 
     // Check for reinstatement in the last 90 days.
@@ -707,13 +721,15 @@ export async function fetchSocrataGrantDate(dot) {
     }
 
     // Backfill cache on live success (fire-and-forget)
-    if (grantDate) {
+    if (grantDate || earliestEventDate) {
       try {
         const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
         sb.from('fmcsa_authority_cache')
           .upsert({
             dot_number: dot,
-            earliest_grant_date: grantDate,
+            earliest_grant_date: grantDate || null,
+            earliest_event_date: earliestEventDate,
+            earliest_event_reason: earliestEventReason,
             reinstatement,
             loaded_at: new Date().toISOString(),
           }, { onConflict: 'dot_number' })
@@ -726,7 +742,7 @@ export async function fetchSocrataGrantDate(dot) {
       ? `Authority reinstated on ${reinstatement.reinstatedDate} after a lapse, verify carrier`
       : null;
 
-    return { date: grantDate, error: null, reinstatementNote, reinstatement };
+    return { date: grantDate || earliestEventDate || '', error: null, reinstatementNote, reinstatement, earliestEventDate, earliestEventReason };
   } catch (e) {
     const isTimeout = e?.name === 'TimeoutError' || e?.name === 'AbortError';
     const reason    = isTimeout ? 'Socrata timeout' : e.message;

@@ -1865,6 +1865,17 @@ function processAuthHistRows(carrierRows) {
     if (d) earliestGrantDate = d.toISOString().slice(0, 10);
   }
 
+  // If no GRANTED row, use the earliest event of ANY reason as a lower bound.
+  let earliestEventDate = null;
+  let earliestEventReason = null;
+  if (!earliestGrantDate && carrierRows.length > 0) {
+    const d = parseYmd(carrierRows[0].status_change_date);
+    if (d) {
+      earliestEventDate = d.toISOString().slice(0, 10);
+      earliestEventReason = carrierRows[0].reason ?? 'Unknown';
+    }
+  }
+
   // Most recent reinstatement within 90 days preceded by involuntary suspension
   let reinstatement = null;
   const now = new Date();
@@ -1897,7 +1908,7 @@ function processAuthHistRows(carrierRows) {
     break;
   }
 
-  return { earliest_grant_date: earliestGrantDate, reinstatement };
+  return { earliest_grant_date: earliestGrantDate, earliest_event_date: earliestEventDate, earliest_event_reason: earliestEventReason, reinstatement };
 }
 
 export async function refreshAuthorityCache(supabase) {
@@ -1946,7 +1957,7 @@ export async function refreshAuthorityCache(supabase) {
     while (true) {
       const { data, error } = await supabase
         .from('fmcsa_authority_cache')
-        .select('dot_number,earliest_grant_date,reinstatement')
+        .select('dot_number,earliest_grant_date,earliest_event_date,earliest_event_reason,reinstatement')
         .range(from, from + PAGE - 1);
       if (error) { console.warn(`[AUTH-CACHE] Error reading existing at offset ${from}: ${error.message}`); break; }
       for (const r of (data || [])) existingMap.set(r.dot_number, r);
@@ -1965,19 +1976,23 @@ export async function refreshAuthorityCache(supabase) {
       const result = processAuthHistRows(rows);
       const existing = existingMap.get(dot);
 
-      // Diff: compare grant date + reinstatement JSON
+      // Diff: compare grant date + earliest event + reinstatement JSON
       if (existing &&
           existing.earliest_grant_date === result.earliest_grant_date &&
+          existing.earliest_event_date === result.earliest_event_date &&
+          existing.earliest_event_reason === result.earliest_event_reason &&
           JSON.stringify(existing.reinstatement ?? null) === JSON.stringify(result.reinstatement)) {
         totalUnchanged++;
         continue;
       }
 
       batch.push({
-        dot_number:          dot,
-        earliest_grant_date: result.earliest_grant_date,
-        reinstatement:       result.reinstatement,
-        loaded_at:           jobStartedAt,
+        dot_number:            dot,
+        earliest_grant_date:   result.earliest_grant_date,
+        earliest_event_date:   result.earliest_event_date,
+        earliest_event_reason: result.earliest_event_reason,
+        reinstatement:         result.reinstatement,
+        loaded_at:             jobStartedAt,
       });
       totalChanged++;
 

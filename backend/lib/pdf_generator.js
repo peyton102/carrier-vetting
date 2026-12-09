@@ -243,7 +243,7 @@ export function generateVettingPDF(opts) {
     sectionHeader(doc, L, W, 'AUTHORITY & INSURANCE');
     dataRow(doc, L, W, 'Authority Status',    d.authorityStatus,   src('authorityStatus'));
     autoFilledNote(doc, L, W, d, 'authorityStatus');
-    dataRow(doc, L, W, 'Authority Grant Date', fmtDate(d.authorityGrantDate), src('authorityGrantDate'));
+    dataRow(doc, L, W, 'Authority Grant Date', d.authorityGrantDateLabel || fmtDate(d.authorityGrantDate), src('authorityGrantDate'));
     dataRow(doc, L, W, 'Authority Age',
       authorityDays != null && !isNaN(authorityDays) ? `${authorityDays} days` : null);
     dataRow(doc, L, W, 'Holds Broker Authority',

@@ -2635,6 +2635,25 @@ export async function runAll() {
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));
 
+  // NF3b. Earliest-event lower bound: only event is REINSTATED 30 days ago → authority age 30 → HOLD
+  results.push(await t('earliest-event lower bound: REINSTATED 30 days ago → authority age HOLD', async () => {
+    const thirtyDaysAgo = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
+    const data = {
+      ...CLEAN,
+      authorityGrantDate: thirtyDaysAgo,
+      authorityGrantDateLabel: `At least since ${thirtyDaysAgo} (earliest FMCSA record: REINSTATED)`,
+    };
+    const r = runVettingRules(data, CFG);
+    assert(r.authorityDays != null && r.authorityDays <= 31,
+      `authorityDays should be ~30, got ${r.authorityDays}`);
+    const authHold = [...r.reasons, ...(r.warnings ?? [])].some(s => /authority age/i.test(s));
+    assert(authHold, `should HOLD on authority age, got reasons: ${JSON.stringify(r.reasons)}, warnings: ${JSON.stringify(r.warnings)}`);
+    assert(r.verdict === 'HOLD' || r.verdict === 'REJECT',
+      `verdict should be HOLD or REJECT, got ${r.verdict}`);
+    const pdfErr = await checkPdf(data, r);
+    assert(!pdfErr, `PDF: ${pdfErr}`);
+  }));
+
   // NF4. No-SW: auto liability from fmcsaLiabilityOnFile, labeled "FMCSA live"
   results.push(await t('mergeResults: no-SW — auto liability from fmcsaLiabilityOnFile', () => {
     const fmcsa = {
