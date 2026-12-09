@@ -422,9 +422,10 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
       // Drug/alcohol: check contr_subst_insp_w_viol (any violation) first,
       // then contr_subst_ac (acute flag). Any inspection with a CS violation
       // in the last 24 months means the answer is "Yes".
+      // null violation count = column not yet populated → unknown, stay null.
       if (!autoFilled.drugAlcoholViolation) {
-        const violCount = sms.smsContrSubstInspWViol ?? 0;
-        if (violCount > 0) {
+        const violCount = sms.smsContrSubstInspWViol;  // null = unknown
+        if (violCount != null && violCount > 0) {
           setScalar('drugAlcoholViolation', true, 'sms', smsSourceLabel);
           serverFields.smsDrugAlcohol = {
             value: true,
@@ -436,14 +437,15 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
             value: true,
             source: `Auto-filled from FMCSA SMS dataset — acute controlled substance/alcohol violation flag`,
           };
-        } else if (sms.smsContrSubstAc === false) {
+        } else if (violCount != null && violCount === 0 && sms.smsContrSubstAc === false) {
+          // Only safe to say "no violation" when BOTH sources confirm clean
           setScalar('drugAlcoholViolation', false, 'sms', smsSourceLabel);
           serverFields.smsDrugAlcohol = {
             value: false,
             source: `Auto-filled from FMCSA SMS dataset — no violations found`,
           };
         }
-        // null = unknown → leave drugAlcoholViolation unset (existing HOLD stays)
+        // Either source null/unknown → leave drugAlcoholViolation unset
       }
 
       // Propagate SMS metadata for rules engine
@@ -456,7 +458,7 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
     serverFields.smsEstimates = {
       percentiles:         pcts,
       contrSubstAc:        sms.smsContrSubstAc,
-      contrSubstInspWViol: sms.smsContrSubstInspWViol ?? 0,
+      contrSubstInspWViol: sms.smsContrSubstInspWViol ?? null,
       segment:             sms.smsSegment,
       datasetAsOf:         sms.smsDatasetAsOf,
     };

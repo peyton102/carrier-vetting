@@ -3376,6 +3376,27 @@ export async function runAll() {
       `drugAlcoholViolation should be false when no violations, got ${merged.drugAlcoholViolation}`);
   }));
 
+  // NF20m. Drug/alcohol: contr_subst_insp_w_viol = null (unknown), ac = false → stays null
+  results.push(await t('mergeResults: SMS violCount null + ac false → drugAlcoholViolation stays null', () => {
+    const fmcsa = {
+      filledFields: ['carrierName', 'dotNumber'],
+      carrierName: 'Unknown CS LLC', dotNumber: '9999993',
+      saferData: null, saferSnapshotDate: null,
+    };
+    const sms = {
+      smsEstimatedBasics: { unsafeDriving: 10, hos: 5, vehicleMaintenance: 8, controlledSubstances: null, driverFitness: null, crashIndicator: null, hazmat: null },
+      smsContrSubstAc: false,
+      smsContrSubstInspWViol: null,       // column not yet populated
+      smsSegment: 'combination',
+      smsDatasetAsOf: '2026-11-01',
+      smsIsEstimated: true,
+      smsInformationalBasics: ['driverFitness'],
+    };
+    const { merged } = mergeResults({ fmcsa, sw: null, insurance: null, chameleon: null, swNotConnected: true, sms });
+    assert(merged.drugAlcoholViolation === undefined,
+      `drugAlcoholViolation should be undefined (unknown), got ${merged.drugAlcoholViolation}`);
+  }));
+
   // NF21. fetchSocrataGrantDate: unit test with real Socrata shape (mocked via pure function)
   results.push(await t('fetchSocrataGrantDate: function exists and is exported', () => {
     assert(typeof fetchSocrataGrantDate === 'function',

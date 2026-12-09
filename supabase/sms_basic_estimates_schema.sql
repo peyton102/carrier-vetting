@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS sms_basic_estimates (
   -- FMCSA binary flag: controlled substance / alcohol acute violation
   -- null = unknown (dataset didn't include this carrier or field was absent)
   contr_subst_ac      boolean,
+  -- Raw count of inspections with controlled substance/alcohol violations
+  -- null = column not yet populated (nightly cron hasn't run since migration)
+  contr_subst_insp_w_viol smallint,
   -- Segment info (used for percentile computation)
   segment             text,                                  -- 'combination' | 'straight'
   -- Timestamps
