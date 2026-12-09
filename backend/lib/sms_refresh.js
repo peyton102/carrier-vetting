@@ -1,7 +1,8 @@
 // ── SMS BASIC Estimates — Daily Refresh ──────────────────────────────────────
-// Downloads the FMCSA SMS Results dataset (4y6x-dmck) and Census vehicle data
-// (az4n-8mr2), computes BASIC percentiles using safety event groups (§3.3),
-// and upserts results into sms_basic_estimates + sms_dataset_meta.
+// Downloads the FMCSA SMS Results dataset (4y6x-dmck), reuses stored census
+// segments (az4n-8mr2) for known DOTs, and fetches census only for new DOTs.
+// Computes BASIC percentiles using safety event groups (§3.3) and upserts
+// results into sms_basic_estimates + sms_dataset_meta.
 //
 // Runs as a standalone cron (daily-sms.js), never inside the web process.
 //
@@ -9,6 +10,8 @@
 //   • Checks Socrata rowsUpdatedAt — skips if dataset unchanged since last run
 //   • Atomic: sms_dataset_meta only updated AFTER all rows upserted successfully
 //   • Diff-only: reads existing DB rows, only upserts rows whose values changed
+//   • Census: reuses stored segments; only fetches for new DOTs (no stored segment)
+//   • FORCE_CENSUS_RELOAD=true: re-downloads full census (~4.5M rows, ~180 pages)
 //   • DRY_RUN=true: read-only network, zero Supabase writes, reports stats
 //
 // Memory optimization: raw Socrata rows are pre-parsed to compact numeric arrays
@@ -171,6 +174,45 @@ async function fetchCensusSegments(smsDotSet, tag) {
   return { segmentMap, httpRequests, failedPages };
 }
 
+/**
+ * Fetch census segment data for a specific list of DOTs using IN-list queries.
+ * Used for incremental runs — only new DOTs that have no stored segment.
+ */
+async function fetchCensusForDots(dotList, segmentMap, tag) {
+  const BATCH = 100;
+  const select = '$select=dot_number,owntract,trmtract,trptract,power_units';
+  let fetched = 0;
+  let httpRequests = 0;
+
+  for (let i = 0; i < dotList.length; i += BATCH) {
+    const batch = dotList.slice(i, i + BATCH);
+    const inList = batch.map(d => `'${d}'`).join(',');
+    const url = `${SOCRATA_BASE}/${CENSUS_DS}.json?${select}&$where=${encodeURIComponent(`dot_number in (${inList})`)}&$limit=${batch.length}`;
+
+    try {
+      const res = await socrataFetch(url, {
+        mode: 'cron', timeoutMs: 30_000, tag: `[${tag}]`, label: `census batch ${Math.floor(i / BATCH) + 1}`,
+      });
+      httpRequests++;
+      const rows = await res.json();
+      for (const r of rows) {
+        segmentMap.set(String(r.dot_number), getSegment({
+          owntract:    parseInt(r.owntract || '0', 10) || 0,
+          trmtract:    parseInt(r.trmtract || '0', 10) || 0,
+          trptract:    parseInt(r.trptract || '0', 10) || 0,
+          power_units: parseInt(r.power_units || '0', 10) || 0,
+        }));
+        fetched++;
+      }
+    } catch (e) {
+      console.warn(`[${tag}] Census batch ${Math.floor(i / BATCH) + 1} failed: ${e.message} — ${batch.length} DOTs will default to straight`);
+    }
+  }
+
+  console.log(`[${tag}] Census targeted: ${fetched} of ${dotList.length} DOTs resolved (${httpRequests} requests)`);
+  return { fetched, httpRequests };
+}
+
 // ── Percentile computation from compact arrays ──────────────────────────────
 
 function computePercentilesCompact(dots, allNums, basicDef, segmentMap) {
@@ -316,55 +358,85 @@ export async function refreshSmsBasicEstimates(supabase, opts = {}) {
   totalDots = dots.length;
   console.log(`[SMS] Fetched ${fetchedCount} SMS rows (compact, RSS ${rss()}MB)`);
 
-  // ── 4. Fetch census → build segment map directly ────────────────────────
-  // Census is only needed for segmentation; build segments inline to avoid
-  // keeping 672K census objects in memory alongside SMS compact arrays.
-  let smsDotSet = new Set(dots);
-  const { segmentMap, httpRequests, failedPages } = await fetchCensusSegments(smsDotSet, 'SMS');
-  censusTotalRequests = httpRequests;
-  smsDotSet = null;
+  // ── 4. Build segment map ────────────────────────────────────────────────
+  // Census vehicle data barely changes month to month. Reuse stored segments
+  // from the previous run and only fetch census for genuinely new DOTs.
+  // FORCE_CENSUS_RELOAD=true triggers a full re-download (e.g. after schema change).
+  const forceCensus = !!process.env.FORCE_CENSUS_RELOAD;
+  const segmentMap = new Map();
+  let noSegmentCount = 0;
 
-  // Fill gaps from stored segments in sms_basic_estimates when census pages failed.
-  // Census vehicle data barely changes month to month — reusing the last known
-  // segment is safe. Only fail if >5% of carriers would have no segment at all.
-  let storedSegmentCount = 0;
-  const missingDots = dots.filter(d => !segmentMap.has(d));
-  if (missingDots.length > 0 && failedPages > 0 && !dryRun) {
-    console.log(`[SMS] ${missingDots.length} DOTs missing segment after census failures — loading stored segments`);
+  if (!forceCensus) {
+    // A. Load stored segments from sms_basic_estimates
+    console.log(`[SMS] Loading stored segments from previous run…`);
     let from = 0;
     const PAGE = 1000;
-    while (from < missingDots.length) {
-      // Read stored segments in batches using .in()
-      const batch = missingDots.slice(from, from + PAGE);
-      const { data } = await supabase
+    while (true) {
+      const { data, error } = await supabase
         .from('sms_basic_estimates')
         .select('dot_number,segment')
-        .in('dot_number', batch);
+        .range(from, from + PAGE - 1);
+      if (error) { console.warn(`[SMS] Error reading segments at offset ${from}: ${error.message}`); break; }
       for (const r of (data || [])) {
-        if (r.segment && !segmentMap.has(r.dot_number)) {
-          segmentMap.set(r.dot_number, r.segment);
-          storedSegmentCount++;
-        }
+        if (r.segment) segmentMap.set(r.dot_number, r.segment);
       }
+      if (!data || data.length < PAGE) break;
       from += PAGE;
     }
-    if (storedSegmentCount > 0) {
-      console.log(`[SMS] Reused ${storedSegmentCount} stored segments from previous run`);
-    }
-  }
+    console.log(`[SMS] Loaded ${segmentMap.size} stored segments (RSS ${rss()}MB)`);
 
-  // Default remaining to 'straight' — these are genuinely new DOTs with no stored segment
-  let noSegmentCount = 0;
-  for (const dot of dots) {
-    if (!segmentMap.has(dot)) {
-      segmentMap.set(dot, 'straight');
-      noSegmentCount++;
+    // B. Fetch census only for new DOTs with no stored segment
+    const newDots = dots.filter(d => !segmentMap.has(d));
+    if (newDots.length > 0) {
+      console.log(`[SMS] ${newDots.length} new DOTs need census lookup`);
+      const { httpRequests } = await fetchCensusForDots(newDots, segmentMap, 'SMS');
+      censusTotalRequests = httpRequests;
+    } else {
+      console.log(`[SMS] All DOTs have stored segments — no census fetch needed`);
     }
-  }
 
-  // If >5% of carriers have no segment from either source, something is very wrong
-  if (failedPages > 0 && noSegmentCount > dots.length * 0.05) {
-    throw new Error(`Too many carriers (${noSegmentCount}/${dots.length}) without segment data — census may be down`);
+    // Default remaining (failed lookups / not in census) to 'straight'
+    for (const dot of dots) {
+      if (!segmentMap.has(dot)) { segmentMap.set(dot, 'straight'); noSegmentCount++; }
+    }
+    if (noSegmentCount > 0) {
+      console.log(`[SMS] ${noSegmentCount} DOTs defaulted to straight (new, no census match)`);
+    }
+  } else {
+    // Full census download (forced)
+    console.log(`[SMS] FORCE_CENSUS_RELOAD — downloading full census`);
+    let smsDotSet = new Set(dots);
+    const { segmentMap: fullMap, httpRequests, failedPages } = await fetchCensusSegments(smsDotSet, 'SMS');
+    censusTotalRequests = httpRequests;
+    smsDotSet = null;
+    for (const [k, v] of fullMap) segmentMap.set(k, v);
+
+    // Fill gaps from stored segments when census pages failed
+    if (failedPages > 0) {
+      const missingDots = dots.filter(d => !segmentMap.has(d));
+      if (missingDots.length > 0) {
+        console.log(`[SMS] ${missingDots.length} DOTs missing after census failures — loading stored segments`);
+        let sfrom = 0;
+        while (sfrom < missingDots.length) {
+          const batch = missingDots.slice(sfrom, sfrom + 1000);
+          const { data } = await supabase
+            .from('sms_basic_estimates')
+            .select('dot_number,segment')
+            .in('dot_number', batch);
+          for (const r of (data || [])) {
+            if (r.segment && !segmentMap.has(r.dot_number)) segmentMap.set(r.dot_number, r.segment);
+          }
+          sfrom += 1000;
+        }
+      }
+    }
+
+    for (const dot of dots) {
+      if (!segmentMap.has(dot)) { segmentMap.set(dot, 'straight'); noSegmentCount++; }
+    }
+    if (failedPages > 0 && noSegmentCount > dots.length * 0.05) {
+      throw new Error(`Too many carriers (${noSegmentCount}/${dots.length}) without segment data — census may be down`);
+    }
   }
 
   const segCounts = { combination: 0, straight: 0 };

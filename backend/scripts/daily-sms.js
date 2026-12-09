@@ -3,12 +3,13 @@
 // Schedule: 0 6 * * *  (daily, 6 AM UTC — after FMCSA's nightly Socrata updates)
 //
 // Checks Socrata rowsUpdatedAt — skips if dataset unchanged since last run.
-// Downloads ~674K SMS rows + census data, computes percentiles, upserts to DB.
-// Expected runtime: 3–8 minutes. Peak RSS: ~180MB.
+// Downloads ~674K SMS rows, reuses stored census segments, upserts to DB.
+// Expected runtime: 2–5 minutes. Peak RSS: ~180MB.
 //
 // Environment variables:
-//   DRY_RUN=true          — read-only: fetch data, compute, report stats, no DB writes
-//   FORCE_SMS_RELOAD=true — bypass the rowsUpdatedAt skip check for one run
+//   DRY_RUN=true            — read-only: fetch data, compute, report stats, no DB writes
+//   FORCE_SMS_RELOAD=true   — bypass the rowsUpdatedAt skip check for one run
+//   FORCE_CENSUS_RELOAD=true — re-download full census instead of reusing stored segments
 
 import 'dotenv/config';
 import { createClient } from '@supabase/supabase-js';
