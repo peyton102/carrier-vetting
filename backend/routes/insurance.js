@@ -6,7 +6,7 @@
 
 import express from 'express';
 import { createClient } from '@supabase/supabase-js';
-import { SOCRATA_BASE, socrataHeaders } from '../lib/socrata.js';
+import { SOCRATA_BASE, socrataFetch, socrataHeaders } from '../lib/socrata.js';
 
 const router = express.Router();
 const INSUR_ACTIVE_DS     = 'c5y8-a4uz';   // Active BIPD filings (BMC-35, BMC-91, BMC-91X)
@@ -45,7 +45,8 @@ function fmtDate(raw) {
 //           insurerChanges12mo, timeline, policyStartedRecently }
 // or { historyNotReviewed: true, reason } on timeout/error.
 
-export async function fetchInsuranceHistory(dot) {
+export async function fetchInsuranceHistory(dot, opts = {}) {
+  const mode = opts.mode || 'live';
   const t = Date.now();
   try {
     const cutoff = new Date();
@@ -64,27 +65,33 @@ export async function fetchInsuranceHistory(dot) {
     const activeUrl  = `${SOCRATA_BASE}/${INSUR_ACTIVE_DS}.json?$where=${encodeURIComponent(where)}&${activeFields}&${order}&${limit}`;
     const historyUrl = `${SOCRATA_BASE}/${INSUR_HISTORY_DS}.json?$where=${encodeURIComponent(where)}&${historyFields}&${order}&${limit}`;
 
-    const hdrs = socrataHeaders();
+    const timeoutMs = mode === 'cron' ? 30_000 : HISTORY_TIMEOUT_MS;
+    const fetchFn = mode === 'cron'
+      ? (url, label) => socrataFetch(url, { mode: 'cron', timeoutMs, tag: '[INSUR]', label, fatal: false })
+      : (url) => fetch(url, { headers: socrataHeaders(), signal: AbortSignal.timeout(timeoutMs) });
+
     const [activeRes, historyRes] = await Promise.all([
-      fetch(activeUrl,  { headers: hdrs, signal: AbortSignal.timeout(HISTORY_TIMEOUT_MS) }),
-      fetch(historyUrl, { headers: hdrs, signal: AbortSignal.timeout(HISTORY_TIMEOUT_MS) }),
+      fetchFn(activeUrl,  `active DOT ${dot}`),
+      fetchFn(historyUrl, `history DOT ${dot}`),
     ]);
 
+    // socrataFetch (cron mode) returns null on failure (fatal:false); raw fetch returns a Response.
+    // In either case: null or !res.ok means that dataset failed.
+    const activeFailed  = !activeRes || !activeRes.ok;
+    const historyFailed = !historyRes || !historyRes.ok;
+
     // Log non-OK responses for diagnosis — Socrata 400s indicate schema mismatches.
-    if (!activeRes.ok) {
+    if (activeRes && !activeRes.ok) {
       const body = await activeRes.text().catch(() => '');
       console.warn(`[INSUR] Socrata active dataset HTTP ${activeRes.status} for DOT ${dot}: ${body.slice(0, 300)}`);
-      console.warn(`[INSUR] URL: ${activeUrl.replace(/webKey=[^&]+/, 'webKey=REDACTED')}`);
     }
-    if (!historyRes.ok) {
+    if (historyRes && !historyRes.ok) {
       const body = await historyRes.text().catch(() => '');
       console.warn(`[INSUR] Socrata history dataset HTTP ${historyRes.status} for DOT ${dot}: ${body.slice(0, 300)}`);
-      console.warn(`[INSUR] URL: ${historyUrl.replace(/webKey=[^&]+/, 'webKey=REDACTED')}`);
     }
 
-    const historyFailed = !historyRes.ok;
     const [activeRows, historyRows] = await Promise.all([
-      activeRes.ok ? activeRes.json() : [],
+      activeFailed  ? [] : activeRes.json(),
       historyFailed ? [] : historyRes.json(),
     ]);
 

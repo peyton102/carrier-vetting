@@ -12,7 +12,7 @@ import { fetchSettings }   from './settings.js';
 import { decrypt }         from './encryption.js';
 import { runVettingRules } from './rules_engine.js';
 import { fetchInsuranceHistory } from '../routes/insurance.js';
-import { SOCRATA_BASE, socrataHeaders } from './socrata.js';
+import { SOCRATA_BASE, socrataFetch } from './socrata.js';
 
 const FMCSA_BASE = 'https://mobile.fmcsa.dot.gov/qc/services';
 const SW_BASE    = 'https://www.saferwatch.com/webservices/CarrierService32.php';
@@ -1049,7 +1049,7 @@ export async function runPostRefreshChecks(supabase) {
   for (let i = 0; i < uniqueDots.length; i += 5) {
     const batch = uniqueDots.slice(i, i + 5);
     const results = await Promise.allSettled(
-      batch.map(dot => fetchInsuranceHistory(dot).then(h => ({ dot, h })))
+      batch.map(dot => fetchInsuranceHistory(dot, { mode: 'cron' }).then(h => ({ dot, h })))
     );
     for (let j = 0; j < results.length; j++) {
       const r = results[j];
@@ -1271,14 +1271,12 @@ function ymdToIso(ymd) {
 
 async function fetchAllSocrata(dataset, whereClause, tag) {
   const limit   = 5000;
-  const hdrs    = socrataHeaders();
   const results = [];
   let   offset  = 0;
   let   pageNum = 0;
   while (true) {
     const url = `${SOCRATA_BASE}/${dataset}.json?$where=${encodeURIComponent(whereClause)}&$limit=${limit}&$offset=${offset}`;
-    const res = await fetch(url, { headers: hdrs, signal: AbortSignal.timeout(30_000) });
-    if (!res.ok) throw new Error(`Socrata HTTP ${res.status} for ${dataset}`);
+    const res = await socrataFetch(url, { mode: 'cron', timeoutMs: 30_000, tag: `[${tag}]`, label: `page offset=${offset}` });
     const page = await res.json();
     pageNum++;
     results.push(...page);
@@ -1335,8 +1333,7 @@ export async function refreshInsuranceCancellations(supabase) {
   try {
     // Count expected rows BEFORE fetching so we can detect any truncation.
     const countUrl = `${SOCRATA_BASE}/${INSUR_ACTIVE_DS}.json?$select=count(*)&$where=${encodeURIComponent(bmc35Where)}`;
-    const countRes = await fetch(countUrl, { headers: socrataHeaders(), signal: AbortSignal.timeout(30_000) });
-    if (!countRes.ok) throw new Error(`Socrata count HTTP ${countRes.status}`);
+    const countRes = await socrataFetch(countUrl, { mode: 'cron', timeoutMs: 30_000, tag: '[INSUR]', label: 'BMC-35 count' });
     const countData     = await countRes.json();
     const expectedBmc35 = parseInt(countData[0]?.count ?? '0', 10);
     console.log(`[INSUR] Expected BMC-35 total: ${expectedBmc35}`);
@@ -1474,8 +1471,7 @@ export async function refreshOosOrders(supabase) {
 
   try {
     const countUrl = `${SOCRATA_BASE}/${OOS_DS}.json?$select=count(*)&$where=${encodeURIComponent(where)}`;
-    const countRes = await fetch(countUrl, { headers: socrataHeaders(), signal: AbortSignal.timeout(30_000) });
-    if (!countRes.ok) throw new Error(`Socrata count HTTP ${countRes.status}`);
+    const countRes = await socrataFetch(countUrl, { mode: 'cron', timeoutMs: 30_000, tag: '[OOS]', label: 'count' });
     const countData = await countRes.json();
     const expected  = parseInt(countData[0]?.count ?? '0', 10);
     console.log(`[OOS] Expected rows: ${expected}`);
@@ -1560,11 +1556,11 @@ export async function refreshSaferRevocations(supabase) {
   // On skip: daily_load_status is updated so the chameleon freshness check stays current.
   // A metadata fetch failure is non-fatal — proceed and load anyway.
   try {
-    const metaRes = await fetch(
+    const metaRes = await socrataFetch(
       `https://data.transportation.gov/api/views/${REVOKE_DS}.json`,
-      { headers: socrataHeaders(), signal: AbortSignal.timeout(10_000) },
+      { mode: 'cron', timeoutMs: 10_000, tag: '[REVOKE]', label: 'metadata', fatal: false },
     );
-    if (metaRes.ok) {
+    if (metaRes) {
       const { rowsUpdatedAt } = await metaRes.json();
       const datasetUpdatedAt  = new Date(rowsUpdatedAt * 1000);
 
@@ -1596,8 +1592,7 @@ export async function refreshSaferRevocations(supabase) {
 
   try {
     const countUrl = `${SOCRATA_BASE}/${REVOKE_DS}.json?$select=count(*)&$where=${encodeURIComponent(where)}`;
-    const countRes = await fetch(countUrl, { headers: socrataHeaders(), signal: AbortSignal.timeout(30_000) });
-    if (!countRes.ok) throw new Error(`Socrata count HTTP ${countRes.status}`);
+    const countRes = await socrataFetch(countUrl, { mode: 'cron', timeoutMs: 30_000, tag: '[REVOKE]', label: 'count' });
     const countData = await countRes.json();
     const expected  = parseInt(countData[0]?.count ?? '0', 10);
     console.log(`[REVOKE] Expected rows: ${expected}`);
@@ -1613,8 +1608,7 @@ export async function refreshSaferRevocations(supabase) {
 
     while (true) {
       const url = `${SOCRATA_BASE}/${REVOKE_DS}.json?$where=${encodeURIComponent(where)}&$limit=${limit}&$offset=${offset}`;
-      const res = await fetch(url, { headers: socrataHeaders(), signal: AbortSignal.timeout(30_000) });
-      if (!res.ok) throw new Error(`Socrata HTTP ${res.status} for ${REVOKE_DS}`);
+      const res = await socrataFetch(url, { mode: 'cron', timeoutMs: 30_000, tag: '[REVOKE]', label: `page offset=${offset}` });
       const page = await res.json();
       if (page.length === 0) break;
       fetched += page.length;
@@ -1723,8 +1717,7 @@ export async function refreshMotusSuspensions(supabase) {
 
   try {
     const countUrl = `${SOCRATA_BASE}/${MOTUS_DS}.json?$select=count(*)&$where=${encodeURIComponent(where)}`;
-    const countRes = await fetch(countUrl, { headers: socrataHeaders(), signal: AbortSignal.timeout(30_000) });
-    if (!countRes.ok) throw new Error(`Socrata count HTTP ${countRes.status}`);
+    const countRes = await socrataFetch(countUrl, { mode: 'cron', timeoutMs: 30_000, tag: '[MOTUS]', label: 'count' });
     const countData = await countRes.json();
     const expected  = parseInt(countData[0]?.count ?? '0', 10);
     console.log(`[MOTUS] Expected rows: ${expected}`);
@@ -1914,8 +1907,7 @@ export async function refreshAuthorityCache(supabase) {
   try {
     // Count check
     const countUrl = `${SOCRATA_BASE}/${AUTH_HIST_DS}.json?$select=count(*)`;
-    const countRes = await fetch(countUrl, { headers: socrataHeaders(), signal: AbortSignal.timeout(30_000) });
-    if (!countRes.ok) throw new Error(`Socrata count HTTP ${countRes.status}`);
+    const countRes = await socrataFetch(countUrl, { mode: 'cron', timeoutMs: 30_000, tag: '[AUTH-CACHE]', label: 'count' });
     const countData = await countRes.json();
     const expected  = parseInt(countData[0]?.count ?? '0', 10);
     console.log(`[AUTH-CACHE] Expected rows: ${expected}`);
