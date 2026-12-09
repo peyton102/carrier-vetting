@@ -3033,6 +3033,70 @@ export async function runAll() {
       `sourceError should be 'Socrata timeout', got: ${serverFields.sourceErrors?.authorityGrantDate}`);
   }));
 
+  // NF19b. DB cache path: earliest_grant_date=null + earliest_event_date set → label + date returned
+  results.push(await t('fetchSocrataGrantDate: DB cache with earliest_event_date (no grant) → label on PDF', async () => {
+    const origFetch = globalThis.fetch;
+    const origUrl = process.env.SUPABASE_URL;
+    const origKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    process.env.SUPABASE_URL = 'http://localhost:54321';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-key';
+
+    // Mock fetch to intercept Supabase REST call for fmcsa_authority_cache
+    const cacheRow = {
+      earliest_grant_date: null,
+      earliest_event_date: '2000-12-04',
+      earliest_event_reason: 'REINSTATED',
+      reinstatement: null,
+      loaded_at: new Date().toISOString(),
+    };
+    globalThis.fetch = async (url, opts) => {
+      const u = typeof url === 'string' ? url : url.toString();
+      if (u.includes('fmcsa_authority_cache')) {
+        // maybeSingle() sends Accept: application/vnd.pgrst.object+json
+        // and expects a single JSON object (not array)
+        const accept = opts?.headers?.['Accept'] || opts?.headers?.accept || '';
+        const body = accept.includes('pgrst.object') ? cacheRow : [cacheRow];
+        return {
+          ok: true, status: 200,
+          headers: new Map([['content-type', 'application/json']]),
+          json: async () => body,
+          text: async () => JSON.stringify(body),
+        };
+      }
+      // Socrata should NOT be called — cache hit
+      return { ok: false, status: 500, json: async () => [], text: async () => '' };
+    };
+
+    try {
+      const result = await fetchSocrataGrantDate('288155');
+      assert(result.date === '2000-12-04',
+        `date should be 2000-12-04, got '${result.date}'`);
+      assert(result.earliestEventDate === '2000-12-04',
+        `earliestEventDate should be 2000-12-04, got '${result.earliestEventDate}'`);
+      assert(result.earliestEventReason === 'REINSTATED',
+        `earliestEventReason should be REINSTATED, got '${result.earliestEventReason}'`);
+      assert(result.fromCache === true, 'should be from cache');
+
+      // Now build label (same logic as lookup.js) and verify PDF renders it
+      const evtDate = new Date(result.earliestEventDate + 'T00:00:00');
+      const mm = (evtDate.getMonth()+1).toString().padStart(2,'0');
+      const dd = evtDate.getDate().toString().padStart(2,'0');
+      const label = `At least since ${mm}/${dd}/${evtDate.getFullYear()} (earliest FMCSA record: ${result.earliestEventReason})`;
+      assert(label.includes('12/04/2000'), `label should include 12/04/2000, got '${label}'`);
+
+      const data = { ...CLEAN, authorityGrantDate: result.date, authorityGrantDateLabel: label };
+      const r = runVettingRules(data, CFG);
+      const pdfErr = await checkPdf(data, r);
+      assert(!pdfErr, `PDF: ${pdfErr}`);
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origUrl === undefined) delete process.env.SUPABASE_URL;
+      else process.env.SUPABASE_URL = origUrl;
+      if (origKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      else process.env.SUPABASE_SERVICE_ROLE_KEY = origKey;
+    }
+  }));
+
   // NF20. SW connected, FMCSA has no grant date: SW date used as fallback
   results.push(await t('mergeResults: SW connected, no FMCSA date — SW fallback used', () => {
     const fmcsa = {

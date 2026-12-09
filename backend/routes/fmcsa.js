@@ -621,7 +621,7 @@ export async function fetchSocrataGrantDate(dot) {
     const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
     const { data: cached } = await sb
       .from('fmcsa_authority_cache')
-      .select('earliest_grant_date,reinstatement,loaded_at')
+      .select('earliest_grant_date,earliest_event_date,earliest_event_reason,reinstatement,loaded_at')
       .eq('dot_number', dot)
       .maybeSingle();
 
