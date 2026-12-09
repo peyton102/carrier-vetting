@@ -10,6 +10,7 @@ import {
   refreshOosOrders,
   refreshSaferRevocations,
   refreshMotusSuspensions,
+  refreshAuthorityCache,
   runPostRefreshChecks,
 } from '../lib/monitor.js';
 
@@ -25,6 +26,7 @@ const steps = [
   ['OOS',          () => refreshOosOrders(supabase)],
   ['REVOKE',       () => refreshSaferRevocations(supabase)],
   ['MOTUS',        () => refreshMotusSuspensions(supabase)],
+  ['AUTH-CACHE',   () => refreshAuthorityCache(supabase)],
   ['POST-REFRESH', () => runPostRefreshChecks(supabase)],
 ];
 

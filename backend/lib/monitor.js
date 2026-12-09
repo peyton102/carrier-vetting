@@ -1834,3 +1834,209 @@ export function startMonitoringJob(supabase) {
     runWatchedCarriersCheck(supabase);
   }, intervalMs);
 }
+
+// ── Authority History Cache Refresh ─────────────────────────────────────────
+// Loads the entire FMCSA AuthHist dataset (yu5v-wbh6, ~323K rows) nightly.
+// Per-DOT: computes earliest GRANTED date + most recent reinstatement within
+// 90 days preceded by an involuntary suspension.  Result stored in
+// fmcsa_authority_cache (one row per DOT with carrier authority).
+//
+// Live Socrata lookup stays as fallback if the cache row is missing or stale.
+
+const AUTH_HIST_DS = 'yu5v-wbh6';
+const CARRIER_AUTH_TYPES_LOWER = new Set([
+  'motor carrier of property (except household goods)',
+  'enterprise motor carrier of property (except household goods)',
+  'motor carrier of household goods',
+  'motor carrier of passengers',
+  'enterprise motor carrier of passengers',
+]);
+
+function parseYmd(s) {
+  if (!s || s.length < 8) return null;
+  const clean = String(s).replace(/-/g, '');
+  const d = new Date(`${clean.slice(0, 4)}-${clean.slice(4, 6)}-${clean.slice(6, 8)}`);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+/**
+ * Process all AuthHist rows for a single DOT (pre-sorted ASC by date).
+ * Returns { earliest_grant_date, reinstatement } matching fetchSocrataGrantDate shape.
+ */
+function processAuthHistRows(carrierRows) {
+  // Earliest GRANTED
+  const grantedRows = carrierRows.filter(r => (r.reason ?? '').toUpperCase() === 'GRANTED');
+  let earliestGrantDate = null;
+  if (grantedRows.length > 0) {
+    const d = parseYmd(grantedRows[0].status_change_date);
+    if (d) earliestGrantDate = d.toISOString().slice(0, 10);
+  }
+
+  // Most recent reinstatement within 90 days preceded by involuntary suspension
+  let reinstatement = null;
+  const now = new Date();
+  const cutoff = new Date(now.getTime() - 90 * 86_400_000);
+  for (const row of carrierRows) {
+    if ((row.reason ?? '').toUpperCase() !== 'REINSTATED') continue;
+    const rDate = parseYmd(row.status_change_date);
+    if (!rDate || rDate < cutoff) continue;
+
+    const reinstatedDate = rDate.toISOString().slice(0, 10);
+    let suspendedDate = null;
+    let suspensionReason = null;
+    let involuntary = false;
+    for (const prior of [...carrierRows].reverse()) {
+      const pDate = parseYmd(prior.status_change_date);
+      if (!pDate || pDate > rDate) continue;
+      const pReason = (prior.reason ?? '').toLowerCase();
+      const pStatus = (prior.op_auth_status ?? '').toLowerCase();
+      if (pStatus === 'inactive' && pReason !== 'granted' && pReason !== 'reinstated') {
+        suspendedDate = pDate.toISOString().slice(0, 10);
+        suspensionReason = prior.reason ?? 'Unknown';
+        involuntary = pReason.includes('involuntary');
+        break;
+      }
+    }
+    const suspensionDays = suspendedDate
+      ? Math.round((rDate.getTime() - new Date(suspendedDate).getTime()) / 86_400_000)
+      : null;
+    reinstatement = { reinstatedDate, suspendedDate, suspensionReason, suspensionDays, involuntary };
+    break;
+  }
+
+  return { earliest_grant_date: earliestGrantDate, reinstatement };
+}
+
+export async function refreshAuthorityCache(supabase) {
+  console.log('[AUTH-CACHE] Starting authority history cache refresh…');
+  const jobStartedAt = new Date().toISOString();
+
+  try {
+    // Count check
+    const countUrl = `${SOCRATA_BASE}/${AUTH_HIST_DS}.json?$select=count(*)`;
+    const countRes = await fetch(countUrl, { headers: socrataHeaders(), signal: AbortSignal.timeout(30_000) });
+    if (!countRes.ok) throw new Error(`Socrata count HTTP ${countRes.status}`);
+    const countData = await countRes.json();
+    const expected  = parseInt(countData[0]?.count ?? '0', 10);
+    console.log(`[AUTH-CACHE] Expected rows: ${expected}`);
+    if (expected < 200_000) throw new Error(`Suspiciously low count (${expected}) — aborting`);
+
+    // Fetch all rows sorted by usdot_number, status_change_date
+    const allRows = await fetchAllSocrata(AUTH_HIST_DS,
+      '1=1',  // no filter — we need all rows
+      'AUTH-CACHE');
+
+    if (allRows.length < expected * 0.95) {
+      throw new Error(`INCOMPLETE: fetched ${allRows.length} of ${expected} — aborting`);
+    }
+    console.log(`[AUTH-CACHE] Fetched ${allRows.length} rows`);
+
+    // Group by DOT, filter to carrier auth types, sort by date within each DOT
+    const byDot = new Map();
+    for (const row of allRows) {
+      const dot = String(row.usdot_number ?? '').trim();
+      if (!dot) continue;
+      const authType = (row.op_auth_type ?? '').toLowerCase();
+      if (!CARRIER_AUTH_TYPES_LOWER.has(authType)) continue;
+      if (!byDot.has(dot)) byDot.set(dot, []);
+      byDot.get(dot).push(row);
+    }
+    // Sort each DOT's rows ASC by date (Socrata order not guaranteed across DOTs)
+    for (const rows of byDot.values()) {
+      rows.sort((a, b) => (a.status_change_date ?? '').localeCompare(b.status_change_date ?? ''));
+    }
+    console.log(`[AUTH-CACHE] ${byDot.size} DOTs with carrier authority`);
+
+    // Read existing cache for diff
+    const existingMap = new Map();
+    let from = 0;
+    const PAGE = 1000;
+    while (true) {
+      const { data, error } = await supabase
+        .from('fmcsa_authority_cache')
+        .select('dot_number,earliest_grant_date,reinstatement')
+        .range(from, from + PAGE - 1);
+      if (error) { console.warn(`[AUTH-CACHE] Error reading existing at offset ${from}: ${error.message}`); break; }
+      for (const r of (data || [])) existingMap.set(r.dot_number, r);
+      if (!data || data.length < PAGE) break;
+      from += PAGE;
+    }
+    console.log(`[AUTH-CACHE] Read ${existingMap.size} existing rows for diff`);
+
+    // Process + diff + upsert in batches
+    let totalChanged = 0;
+    let totalUnchanged = 0;
+    const BATCH = 200;
+    let batch = [];
+
+    for (const [dot, rows] of byDot) {
+      const result = processAuthHistRows(rows);
+      const existing = existingMap.get(dot);
+
+      // Diff: compare grant date + reinstatement JSON
+      if (existing &&
+          existing.earliest_grant_date === result.earliest_grant_date &&
+          JSON.stringify(existing.reinstatement ?? null) === JSON.stringify(result.reinstatement)) {
+        totalUnchanged++;
+        continue;
+      }
+
+      batch.push({
+        dot_number:          dot,
+        earliest_grant_date: result.earliest_grant_date,
+        reinstatement:       result.reinstatement,
+        loaded_at:           jobStartedAt,
+      });
+      totalChanged++;
+
+      if (batch.length >= BATCH) {
+        const { error } = await supabase
+          .from('fmcsa_authority_cache')
+          .upsert(batch, { onConflict: 'dot_number' });
+        if (error) throw new Error(`Upsert error: ${error.message}`);
+        batch = [];
+      }
+    }
+    // Flush remaining
+    if (batch.length > 0) {
+      const { error } = await supabase
+        .from('fmcsa_authority_cache')
+        .upsert(batch, { onConflict: 'dot_number' });
+      if (error) throw new Error(`Upsert error (final batch): ${error.message}`);
+    }
+
+    console.log(`[AUTH-CACHE] ${totalChanged} changed, ${totalUnchanged} unchanged of ${byDot.size} DOTs`);
+
+    // Sweep DOTs no longer in dataset (carrier became broker-only, removed, etc.)
+    // Only sweep if we loaded substantially all data
+    if (existingMap.size > 0) {
+      let swept = 0;
+      const staleDots = [];
+      for (const dot of existingMap.keys()) {
+        if (!byDot.has(dot)) staleDots.push(dot);
+      }
+      for (let i = 0; i < staleDots.length; i += 200) {
+        const chunk = staleDots.slice(i, i + 200);
+        const { error } = await supabase
+          .from('fmcsa_authority_cache')
+          .delete()
+          .in('dot_number', chunk);
+        if (error) { console.warn(`[AUTH-CACHE] Sweep error: ${error.message}`); break; }
+        swept += chunk.length;
+      }
+      if (swept > 0) console.log(`[AUTH-CACHE] Swept ${swept} stale DOTs`);
+    }
+
+    // Update daily_load_status
+    const { error: dlsErr } = await supabase.from('daily_load_status').upsert(
+      [{ table_name: 'fmcsa_authority_cache', last_verified_at: new Date().toISOString() }],
+      { onConflict: 'table_name' }
+    );
+    if (dlsErr) console.error('[AUTH-CACHE] daily_load_status upsert failed:', dlsErr.message);
+
+    console.log(`[AUTH-CACHE] Refresh complete — ${byDot.size} DOTs`);
+  } catch (e) {
+    console.error('[AUTH-CACHE] Refresh failed:', e.message);
+    throw e;
+  }
+}

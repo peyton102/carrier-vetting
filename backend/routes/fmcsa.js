@@ -5,6 +5,7 @@
 // Uses the shared FMCSA_WEBKEY from .env — one key for the whole platform.
 
 import express from 'express';
+import { createClient } from '@supabase/supabase-js';
 import { SOCRATA_BASE, socrataHeaders } from '../lib/socrata.js';
 
 const router           = express.Router();
@@ -614,6 +615,35 @@ function parseYmd(s) {
 
 export async function fetchSocrataGrantDate(dot) {
   const t = Date.now();
+
+  // ── 1. Try nightly-loaded DB cache first (fast, reliable) ──────────────
+  try {
+    const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+    const { data: cached } = await sb
+      .from('fmcsa_authority_cache')
+      .select('earliest_grant_date,reinstatement,loaded_at')
+      .eq('dot_number', dot)
+      .maybeSingle();
+
+    if (cached) {
+      // Stale check: if loaded_at is older than 48h, treat as stale and try Socrata
+      const age = Date.now() - new Date(cached.loaded_at).getTime();
+      if (age < 48 * 60 * 60 * 1000) {
+        const grantDate = cached.earliest_grant_date ?? '';
+        const reinstatement = cached.reinstatement ?? null;
+        const reinstatementNote = reinstatement
+          ? `Authority reinstated on ${reinstatement.reinstatedDate} after a lapse, verify carrier`
+          : null;
+        console.log(`[TIMING][AUTH-HIST] DB cache hit for DOT ${dot}: ${ms(t)}`);
+        return { date: grantDate, error: null, reinstatementNote, reinstatement, fromCache: true };
+      }
+      console.log(`[AUTH-HIST] DB cache stale for DOT ${dot} (${Math.round(age / 3600000)}h old), trying Socrata`);
+    }
+  } catch (e) {
+    console.warn(`[AUTH-HIST] DB cache read failed for DOT ${dot}: ${e.message}`);
+  }
+
+  // ── 2. Live Socrata fallback ───────────────────────────────────────────
   try {
     const where = `usdot_number='${dot}'`;
     const url = `${SOCRATA_BASE}/${AUTH_HIST_DS}.json?$where=${encodeURIComponent(where)}&$order=status_change_date ASC&$limit=200`;
@@ -641,8 +671,6 @@ export async function fetchSocrataGrantDate(dot) {
     }
 
     // Check for reinstatement in the last 90 days.
-    // If preceded by an involuntary suspension, return structured data so the
-    // rules engine can HOLD (configurable) instead of just noting it.
     let reinstatement = null;
     const now = new Date();
     const cutoff = new Date(now.getTime() - 90 * 86_400_000);
@@ -678,7 +706,22 @@ export async function fetchSocrataGrantDate(dot) {
       break;
     }
 
-    // Backward-compat: generate a simple note string for voluntary reinstatements
+    // Backfill cache on live success (fire-and-forget)
+    if (grantDate) {
+      try {
+        const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+        sb.from('fmcsa_authority_cache')
+          .upsert({
+            dot_number: dot,
+            earliest_grant_date: grantDate,
+            reinstatement,
+            loaded_at: new Date().toISOString(),
+          }, { onConflict: 'dot_number' })
+          .then(({ error }) => { if (error) console.warn(`[AUTH-HIST] Cache backfill failed: ${error.message}`); })
+          .catch(e => console.warn(`[AUTH-HIST] Cache backfill exception: ${e.message}`));
+      } catch (_) { /* ignore */ }
+    }
+
     const reinstatementNote = reinstatement
       ? `Authority reinstated on ${reinstatement.reinstatedDate} after a lapse, verify carrier`
       : null;
