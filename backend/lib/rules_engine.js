@@ -253,8 +253,10 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
   if (srcErr.safer) {
     notes.push('SAFER HTML was unavailable during lookup — phone, crash data, national OOS averages, and mileage were not reviewed');
   }
+  // Authority grant date missing — handled below in the authority age section.
+  // Keep a Data Gaps note when the grant date source had an error.
   if (srcErr.authorityGrantDate) {
-    notes.push('Authority grant date could not be retrieved — authority age not reviewed');
+    notes.push('Authority grant date could not be retrieved (FMCSA data gap)');
   }
   const srcFails = d.lookupSourceFailures ?? [];
   for (const src of srcFails) {
@@ -675,6 +677,16 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
   // Authority age — 'hold' action
   if (authorityDays !== null && authorityDays < cfg.authorityMinDays && cfg.authorityAgeAction !== 'block') {
     yellow.push(`Authority age ${authorityDays} days is under this broker's ${cfg.authorityMinDays}-day minimum — manager override required`);
+  }
+
+  // Authority age — no grant date at all (no GRANTED row and no earliest-event fallback).
+  // Missing data is never an auto-REJECT; cap at HOLD regardless of tenant action.
+  if (authorityDays === null && cfg.authorityMinDays > 0 && !d.authorityGrantDate) {
+    if (srcErr.authorityGrantDate) {
+      yellow.push('Authority age could not be verified: FMCSA did not respond. Re-run vetting or confirm authority age before booking.');
+    } else {
+      yellow.push('Authority age could not be verified: no grant date in FMCSA records. Confirm authority age before booking.');
+    }
   }
 
   // Carrier Assure C/D — rated carriers only (unrated C/D is RED above)

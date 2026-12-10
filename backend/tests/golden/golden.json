@@ -29,7 +29,7 @@
   },
   "1887601": {
     "name": "BLUE PARROT TRANSPORT INC",
-    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] },
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["Authority age could not be verified"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "1967437": {

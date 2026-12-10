@@ -2410,7 +2410,7 @@ export async function runAll() {
     assert(!pdfErr, `PDF error: ${pdfErr}`);
   }));
 
-  // #15: authority grant date fetch fails → sourceErrors.authorityGrantDate → note
+  // #15: authority grant date fetch fails → sourceErrors note + HOLD
   results.push(await t('#15 authority grant date fetch fails → note about authority age', async () => {
     const data = {
       ...CLEAN,
@@ -2418,12 +2418,11 @@ export async function runAll() {
       sourceErrors: { authorityGrantDate: 'FMCSA authority timeout' },
     };
     const r = runVettingRules(data, CFG);
-    assert(r.verdict === 'APPROVE', `should APPROVE (note only, not HOLD), got ${r.verdict}`);
-    const noteFound = r.notes.some(n => /authority.*grant.*date.*not reviewed/i.test(n));
-    assert(noteFound, `should have authority-age note, got notes: ${JSON.stringify(r.notes)}`);
-    // Authority age rules must NOT fire with no grant date
-    const authHold = r.reasons?.some(s => /authority age/i.test(s));
-    assert(!authHold, 'authority age rule should not fire when grant date unknown');
+    assert(r.verdict === 'HOLD', `should HOLD (missing data caps at HOLD), got ${r.verdict}`);
+    const noteFound = r.notes.some(n => /authority.*grant.*date.*could not be retrieved/i.test(n));
+    assert(noteFound, `should have authority data-gap note, got notes: ${JSON.stringify(r.notes)}`);
+    const authHold = r.reasons.some(s => /FMCSA did not respond/i.test(s));
+    assert(authHold, `should have FMCSA-timeout HOLD reason, got reasons: ${JSON.stringify(r.reasons)}`);
     const pdfErr = await checkPdf(data, r);
     assert(!pdfErr, `PDF error: ${pdfErr}`);
   }));
@@ -2615,7 +2614,7 @@ export async function runAll() {
   }));
 
   // NF3. No-SW: empty grant date → rules engine emits note + authority age doesn't fire
-  results.push(await t('no-SW: empty grant date → "not reviewed" note, no authority-age HOLD', async () => {
+  results.push(await t('no-SW: empty grant date → data-gap note + authority-age HOLD', async () => {
     const data = {
       ...CLEAN,
       swNotConnected: true,
@@ -2627,10 +2626,11 @@ export async function runAll() {
       drugAlcoholViolation: false, cargoInsurance: '',
     };
     const r = runVettingRules(data, CFG);
-    const noteFound = r.notes.some(n => /authority.*grant.*date.*not reviewed/i.test(n));
-    assert(noteFound, `should have authority-age note, got notes: ${JSON.stringify(r.notes)}`);
-    const authHold = [...r.reasons, ...(r.warnings ?? [])].some(s => /authority age/i.test(s));
-    assert(!authHold, 'authority age rule should not fire when grant date unknown');
+    assert(r.verdict === 'HOLD', `should HOLD (missing authority data), got ${r.verdict}`);
+    const noteFound = r.notes.some(n => /authority.*grant.*date.*could not be retrieved/i.test(n));
+    assert(noteFound, `should have authority data-gap note, got notes: ${JSON.stringify(r.notes)}`);
+    const authHold = r.reasons.some(s => /authority age could not be verified/i.test(s));
+    assert(authHold, `should have authority-age HOLD reason, got reasons: ${JSON.stringify(r.reasons)}`);
     const pdfErr = await checkPdf(data, r);
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));
@@ -2961,7 +2961,7 @@ export async function runAll() {
   }));
 
   // NF17. No GRANTED row → grant date empty → "not reviewed" note
-  results.push(await t('no-SW: no Socrata GRANTED row → "not reviewed" note fires', async () => {
+  results.push(await t('no-SW: no Socrata GRANTED row → data-gap note + authority-age HOLD', async () => {
     // Simulates: QCMobile empty + Socrata returned no GRANTED row
     const fmcsa = {
       filledFields: ['carrierName', 'dotNumber'],
@@ -2973,7 +2973,7 @@ export async function runAll() {
     assert(!autoFilled.authorityGrantDate, 'authorityGrantDate should not be in autoFilled');
     assert(serverFields.sourceErrors?.authorityGrantDate,
       `sourceErrors.authorityGrantDate must be set, got: ${JSON.stringify(serverFields.sourceErrors)}`);
-    // Rules engine should emit the note
+    // Rules engine should HOLD + emit data-gap note
     const data = {
       ...CLEAN, swNotConnected: true, authorityGrantDate: '',
       sourceErrors: serverFields.sourceErrors,
@@ -2982,8 +2982,11 @@ export async function runAll() {
       driverFitnessBasic: '', hazmatBasic: '', drugAlcoholViolation: false, cargoInsurance: '',
     };
     const r = runVettingRules(data, CFG);
-    assert(r.notes.some(n => /authority.*grant.*date.*not reviewed/i.test(n)),
-      `should have authority note, got: ${JSON.stringify(r.notes)}`);
+    assert(r.verdict === 'HOLD', `should HOLD (missing authority data), got ${r.verdict}`);
+    assert(r.notes.some(n => /authority.*grant.*date.*could not be retrieved/i.test(n)),
+      `should have authority data-gap note, got: ${JSON.stringify(r.notes)}`);
+    const authHold = r.reasons.some(s => /authority age could not be verified/i.test(s));
+    assert(authHold, `should have authority-age HOLD reason, got: ${JSON.stringify(r.reasons)}`);
     const pdfErr = await checkPdf(data, r);
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));
