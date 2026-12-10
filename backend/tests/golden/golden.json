@@ -31,7 +31,7 @@
     "name": "BLUE PARROT TRANSPORT INC",
     "no-sw": { "verdict": "HOLD", "keyReasons": ["Authority age could not be verified"],
                "pdfContains": ["No percentile (FMCSA insufficient data, not ranked)"],
-               "pdfNotContains": ["0.00% (no FMCSA percentile assigned)"] },
+               "pdfNotContains": ["0.00% (Estimated"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "1967437": {
