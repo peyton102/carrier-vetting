@@ -669,8 +669,10 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
     yellow.push('Inspection count not provided — cannot evaluate BASIC percentiles; route to manual review');
   }
 
-  // Sufficient inspections but no BASIC scores
-  if (inspKnown && !lowVolume && !hasBASICData) {
+  // Sufficient inspections but no BASIC scores.
+  // Skip when SMS estimates are present — null BASICs mean FMCSA didn't rank the
+  // carrier (insufficient data for that BASIC), not a data failure on our side.
+  if (inspKnown && !lowVolume && !hasBASICData && !d.smsIsEstimated) {
     yellow.push('Inspection volume sufficient but no BASIC percentile scores entered — route to manual review');
   }
 

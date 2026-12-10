@@ -406,20 +406,16 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
       driverFitness:        'driverFitnessBasic',
     };
 
-    // Detect clean carrier: in SMS dataset, all computable percentiles null or zero
-    const computableKeys = ['unsafeDriving', 'hos', 'vehicleMaintenance', 'driverFitness'];
-    const isClean = computableKeys.every(k => pcts[k] == null || pcts[k] === 0)
-                 && !sms.smsContrSubstAc;
-
     if (swNotConnected) {
-      // No-SW mode: fill BASICs into autoFilled (never overwrite SW values)
+      // No-SW mode: fill BASICs into autoFilled (never overwrite SW values).
+      // Only real stored percentiles (including 0) are filled. A null percentile
+      // means FMCSA didn't rank the carrier for that BASIC (insufficient data) —
+      // it stays null so the cert can show "No percentile" instead of a false 0%.
       for (const [smsKey, formField] of Object.entries(SMS_BASIC_MAP)) {
         if (formField === 'controlledSubstancesBasic') continue; // CS handled via drugAlcohol
         const pct = pcts[smsKey];
-        // Fill non-null percentiles; for clean carriers, fill computable BASICs as 0
-        const val = pct != null ? pct : (isClean && computableKeys.includes(smsKey) ? 0 : null);
-        if (val != null && !autoFilled[formField]) {
-          setScalar(formField, String(val), 'sms', smsSourceLabel);
+        if (pct != null && !autoFilled[formField]) {
+          setScalar(formField, String(pct), 'sms', smsSourceLabel);
         }
       }
 

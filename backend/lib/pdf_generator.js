@@ -334,12 +334,19 @@ export function generateVettingPDF(opts) {
     const basicActionLabel = (action) =>
       (d.smsIsEstimated && action === 'reject') ? 'HOLD' : (action === 'reject' ? 'REJECT' : 'HOLD');
 
-    // Helper: render BASIC row with "SaferWatch not connected" when SW absent and no data
+    // Helper: render BASIC row with appropriate message when SW absent and no data.
+    // Three cases for null/empty:
+    //   1. SMS present but BASIC null → "No percentile (FMCSA insufficient data, not ranked)"
+    //   2. No SMS, SW not connected → "Not reviewed (SaferWatch not connected)"
+    //   3. SW connected or value present → normal basicRow (shows "Not reviewed (no data)" for null)
     const swNcBasic = (label, val, threshold, srcLabel, zeroNote) => {
       if (d.swNotConnected && (val == null || val === '')) {
+        const text = d.smsIsEstimated
+          ? 'No percentile (FMCSA insufficient data, not ranked)'
+          : 'Not reviewed (SaferWatch not connected)';
         _twoColRow(doc, L, W,
           'Helvetica-Bold', C.darkgray, `${label}:`,
-          'Helvetica-Oblique', C.gray, 'Not reviewed (SaferWatch not connected)');
+          'Helvetica-Oblique', C.gray, text);
       } else {
         basicRow(doc, L, W, label, val, threshold, srcLabel, zeroNote);
       }
