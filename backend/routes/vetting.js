@@ -218,7 +218,7 @@ router.post('/pdf', requireActive, async (req, res, next) => {
       warnings:     row.warnings ?? [],
       notes:        carrierData._notes ?? [],
       authorityDays,
-      override:     applyOverride ? { ...override, overrideUserEmail: req.auth.email } : null,
+      override:     applyOverride ? { ...override, overrideUserEmail: req.auth.email, originalVerdict: row.verdict } : null,
       generatedAt,
       recordId:     row.id,
       settings:     cfg,

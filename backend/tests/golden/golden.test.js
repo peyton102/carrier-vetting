@@ -655,6 +655,9 @@ async function runPipeline(dot, mode, fixtureDir) {
       edits,
       fieldSources,
       carrierName: carrierData.carrierName || fmcsa?.carrierName || '',
+      // Expose internals for override PDF re-generation in golden tests
+      _carrierData:  carrierData,
+      _authorityDays: result.authorityDays,
     };
   } finally {
     unfreezeDate();
@@ -745,6 +748,44 @@ export default async function goldenTests() {
             for (const needle of expected.pdfNotContains) {
               assert(!actual.pdfText.includes(needle),
                 `PDF text must NOT contain "${needle}" but it does`);
+            }
+          }
+
+          // Override PDF test: re-generate cert with override applied, check assertions
+          if (expected.overrideTest && actual._carrierData) {
+            const ovBuf = await generateVettingPDF({
+              carrierData:  actual._carrierData,
+              verdict:      'APPROVED WITH OVERRIDE',
+              tier:         actual.tier,
+              reasons:      actual.reasons,
+              warnings:     actual.warnings ?? [],
+              notes:        actual.notes ?? [],
+              authorityDays: actual._authorityDays,
+              override:     { managerName: 'Golden Test Manager', reason: 'Golden override test', overrideUserEmail: 'test@example.com', originalVerdict: actual.verdict },
+              generatedAt:  new Date(),
+              recordId:     '00000000-0000-0000-0000-golden000002',
+              settings:     CFG,
+              brokerName:   'Golden Test Brokerage',
+              fieldSources: actual.fieldSources ?? {},
+              timesUsed:    0,
+              reissued:     false,
+            });
+            let ovText = '';
+            if (Buffer.isBuffer(ovBuf) && ovBuf.length > 500) {
+              const tmpPath = join(__dirname, `_tmp_${dot}_${mode}_ov.pdf`);
+              try {
+                writeFileSync(tmpPath, ovBuf);
+                ovText = execSync(`pdftotext "${tmpPath}" -`, { encoding: 'utf8', timeout: 5000 });
+              } catch { /* pdftotext not available */ }
+              try { unlinkSync(tmpPath); } catch {}
+            }
+            if (ovText) {
+              for (const needle of (expected.overrideTest.pdfContains || [])) {
+                assert(ovText.includes(needle), `Override PDF text missing "${needle}"`);
+              }
+              for (const needle of (expected.overrideTest.pdfNotContains || [])) {
+                assert(!ovText.includes(needle), `Override PDF text must NOT contain "${needle}" but it does`);
+              }
             }
           }
 

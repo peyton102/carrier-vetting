@@ -51,7 +51,7 @@
   },
   "2640993": {
     "name": "GULLY TRANSPORT LLC",
-    "no-sw": { "verdict": "REJECT", "keyReasons": ["Liability insurance cancelled", "Driver OOS rate 7.1% exceeds the 7% hard limit", "Hours of Service BASIC 72%"], "pdfContains": ["Fatal: 0"] },
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["Liability insurance cancelled", "Driver OOS rate 7.1% exceeds the 7% hard limit", "Hours of Service BASIC 72%"], "pdfContains": ["Fatal: 0", "!! CANCELLED 06/13/2026, no replacement on file. Not valid coverage"] },
     "sw":    { "verdict": "REJECT", "keyReasons": ["Auto liability $0 is below the federal minimum", "Driver OOS rate 7.1% exceeds the 7% hard limit", "Hours of Service BASIC 72%"], "pdfContains": ["$0", "Fatal: 0"] }
   },
   "2872911": {
@@ -101,7 +101,8 @@
   },
   "4494929": {
     "name": "KARELIA FREIGHT LLC",
-    "no-sw": { "verdict": "HOLD", "keyReasons": ["suspension notice served", "Authority age"] },
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["suspension notice served", "Authority age"],
+               "overrideTest": { "pdfContains": ["Original Verdict: HOLD", "MANAGER OVERRIDE", "Golden Test Manager"] } },
     "sw":    { "verdict": "HOLD", "keyReasons": ["suspension notice served", "Authority age", "mileage"] }
   },
   "2405573_conditional": {

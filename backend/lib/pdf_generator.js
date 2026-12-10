@@ -253,10 +253,22 @@ export function generateVettingPDF(opts) {
     // FMCSA QCMobile live liability (always shown if available)
     fmcsaLiabilityRow(doc, L, W, d);
 
-    dataRow(doc, L, W, `Auto Liability (min $${fmtMoney(cfg.autoLiabilityMin)})`,
-      d.autoLiability != null && d.autoLiability !== ''
-        ? `$${Number(d.autoLiability).toLocaleString('en-US')}` : null,
-      src('autoLiability'));
+    // Auto Liability — flag when BI&PD cancellation is lapsed with no replacement
+    const _alLabel = `Auto Liability (min $${fmtMoney(cfg.autoLiabilityMin)}):`;
+    const _alHasVal = d.autoLiability != null && d.autoLiability !== '';
+    if (_alHasVal && d.bipdCancelLapsed) {
+      const _alAmt = `$${Number(d.autoLiability).toLocaleString('en-US')}`;
+      const _alSrc = src('autoLiability');
+      const _fmtD  = (iso) => { if (!iso) return '?'; const [y, m, dy] = iso.split('-'); return `${m}/${dy}/${y}`; };
+      const _alText = `${_alAmt}${_alSrc ? ` (${_alSrc})` : ''}, !! CANCELLED ${_fmtD(d.bipdCancelEffectiveDate)}, no replacement on file. Not valid coverage`;
+      _twoColRow(doc, L, W,
+        'Helvetica-Bold', C.darkgray, _alLabel,
+        'Helvetica-Bold', C.red, _alText);
+    } else {
+      dataRow(doc, L, W, `Auto Liability (min $${fmtMoney(cfg.autoLiabilityMin)})`,
+        _alHasVal ? `$${Number(d.autoLiability).toLocaleString('en-US')}` : null,
+        src('autoLiability'));
+    }
     autoFilledNote(doc, L, W, d, 'autoLiability');
     if (d.autoLiabilityExpiration) {
       const expDays = daysUntilExpiry(d.autoLiabilityExpiration);
@@ -641,6 +653,13 @@ export function generateVettingPDF(opts) {
            L + 6, warnY + 7, { width: W - 12 }
          );
       doc.y = warnY + 30;
+
+      // Original verdict from the stored vetting record (always HOLD for overrides)
+      if (override.originalVerdict) {
+        doc.fontSize(9).font('Helvetica-Bold').fillColor(C.yellow)
+           .text(`Original Verdict: ${override.originalVerdict}`, L, doc.y, { width: W });
+        doc.moveDown(0.25);
+      }
 
       const managerDisplay = override.overrideUserEmail
         ? `${override.managerName} (${override.overrideUserEmail})`
