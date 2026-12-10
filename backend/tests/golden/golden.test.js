@@ -737,6 +737,15 @@ export default async function goldenTests() {
             }
           }
 
+          // No camelCase field names on the cert (data sources footer regression guard)
+          if (actual.pdfText) {
+            const footerMatch = actual.pdfText.match(/Data sources\s*(?:—|--)([\s\S]*)/);
+            if (footerMatch) {
+              const camel = footerMatch[0].match(/\b[a-z]+[A-Z][a-zA-Z]*\b/g);
+              assert(!camel, `Data sources footer contains camelCase: ${camel}`);
+            }
+          }
+
           // PDF text assertions (requires pdftotext on PATH)
           if (expected.pdfContains && actual.pdfText) {
             for (const needle of expected.pdfContains) {

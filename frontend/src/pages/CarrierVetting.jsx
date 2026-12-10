@@ -347,17 +347,17 @@ export default function CarrierVetting({ settings }) {
   const [marked,             setMarked]             = useState(false);
   const [deliveryDate,       setDeliveryDate]       = useState('');
   const [finalVerdict,       setFinalVerdict]       = useState(null);
-  // Input border style by source: blue=SaferWatch, green=FMCSA, plain=manual
+  // Input border style by source: blue=SaferWatch, green=FMCSA/SMS, plain=manual
   const fi = (name) => {
     const src = fieldSources[name];
     if (src === 'saferwatch') return s.inputFilledSW;
-    if (src === 'fmcsa')      return s.inputFilled;
+    if (src === 'fmcsa' || src === 'sms') return s.inputFilled;
     return s.input;
   };
   const fs = (name) => {
     const src = fieldSources[name];
     if (src === 'saferwatch') return s.selectFilledSW;
-    if (src === 'fmcsa')      return s.selectFilled;
+    if (src === 'fmcsa' || src === 'sms') return s.selectFilled;
     return s.select;
   };
 

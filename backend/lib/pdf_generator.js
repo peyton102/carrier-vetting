@@ -310,6 +310,10 @@ export function generateVettingPDF(opts) {
       doc.fontSize(8).font('Helvetica-Oblique').fillColor(C.gray)
          .text(`Insurance data as of: ${insTs}`, L, doc.y, { width: W });
       doc.moveDown(0.2);
+    } else if (d.swNotConnected) {
+      doc.fontSize(8).font('Helvetica-Oblique').fillColor(C.gray)
+         .text('Insurance data: FMCSA live (liability), cargo not reviewed (SaferWatch not connected)', L, doc.y, { width: W });
+      doc.moveDown(0.2);
     } else {
       doc.fontSize(8).font('Helvetica-Oblique').fillColor(C.gray)
          .text('Insurance data as of: not available (manual entry only)', L, doc.y, { width: W });
@@ -1208,17 +1212,23 @@ const FIELD_LABELS = {
   authorityGrantDate:        'authority date',
   safetyRating:              'safety rating',
   powerUnits:                'power units',
+  totalDrivers:              'total drivers',
+  mcs150Mileage:             'MCS-150 mileage',
+  mcs150MileageYear:         'MCS-150 mileage year',
   inspections24mo:           'inspection count',
   truckOosPct:               'truck OOS%',
   driverOosPct:              'driver OOS%',
   nationalAvgTruckOos:       'natl avg truck OOS',
   nationalAvgDriverOos:      'natl avg driver OOS',
+  nationalAvgOosAsOf:        'natl avg OOS date',
+  saferSnapshotDate:         'SAFER snapshot date',
   unsafeDrivingBasic:        'unsafe driving BASIC',
   crashIndicatorBasic:       'crash indicator BASIC',
   hosBasic:                  'HOS BASIC',
   vehicleMaintenanceBasic:   'vehicle maint BASIC',
   vehicleDriverObservedBasic:'vehicle driver-obs BASIC',
   driverFitnessBasic:        'driver fitness BASIC',
+  controlledSubstancesBasic: 'controlled substances BASIC',
   hazmatBasic:               'hazmat BASIC',
   autoLiability:             'auto liability',
   autoLiabilityExpiration:   'auto liab expiry',
@@ -1228,18 +1238,46 @@ const FIELD_LABELS = {
   hasBrokerAuthority:        'broker authority',
   fmcsaPhone:                'FMCSA phone',
   crashes24mo:               'crash data',
+  drugAlcoholViolation:      'drug/alcohol violation',
+  // Insurance fields
+  insuranceDataAsOf:         'insurance data date',
+  bipdCancelPending:         'BI&PD cancellation',
+  bipdCancelLapsed:          'BI&PD cancellation',
+  pendingInsuranceCancellation: 'BI&PD cancellation',
+  bipdCancelEffectiveDate:   'BI&PD cancellation',
+  bipdCancelTransDate:       'BI&PD cancellation',
+  bipdCancelInsuranceCompany:'BI&PD cancellation',
+  bipdCancelDaysUntil:       'BI&PD cancellation',
+  currentInsurer:            'current insurer',
+  currentPolicyNo:           'current policy',
+  currentPolicyStartDate:    'current policy',
+  insurerChanges12mo:        'insurer churn (12mo)',
+  // FMCSA QCMobile insurance (live)
+  fmcsaLiabilityOnFile:      'liability on file',
+  fmcsaLiabilityRequired:    'liability on file',
+  fmcsaLiabilityIsRequired:  'liability on file',
+  fmcsaCargoOnFile:          'cargo on file',
+  fmcsaCargoIsRequired:      'cargo on file',
+  // Chameleon / identity
+  fmcsaChameleonNotReviewed: 'identity check',
+  fmcsaEmailNotReviewed:     'email match',
+  fmcsaChameleonTimedOut:    'identity check',
+  fmcsaRegisteredEmail:      'FMCSA email',
+  fmcsaEnforcementLoadedAt:  'enforcement data',
 };
 
 function buildDataSourceLine(fieldSources) {
-  const fmcsa = [], sw = [];
+  const fmcsaSet = new Set(), swSet = new Set(), smsSet = new Set();
   for (const [field, source] of Object.entries(fieldSources ?? {})) {
     const label = FIELD_LABELS[field] ?? field;
-    if (source === 'fmcsa')           fmcsa.push(label);
-    else if (source === 'saferwatch') sw.push(label);
+    if (source === 'fmcsa')           fmcsaSet.add(label);
+    else if (source === 'saferwatch') swSet.add(label);
+    else if (source === 'sms')        smsSet.add(label);
   }
   const parts = [];
-  if (fmcsa.length) parts.push(`FMCSA: ${fmcsa.join(', ')}`);
-  if (sw.length)    parts.push(`SaferWatch: ${sw.join(', ')}`);
+  if (fmcsaSet.size) parts.push(`FMCSA: ${[...fmcsaSet].join(', ')}`);
+  if (swSet.size)    parts.push(`SaferWatch: ${[...swSet].join(', ')}`);
+  if (smsSet.size)   parts.push(`FMCSA SMS estimates: ${[...smsSet].join(', ')}`);
   parts.push('remaining fields: manual entry by dispatcher');
   return `Data sources — ${parts.join('  |  ')}`;
 }
