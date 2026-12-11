@@ -351,13 +351,14 @@ export function generateVettingPDF(opts) {
       (d.smsIsEstimated && action === 'reject') ? 'HOLD' : (action === 'reject' ? 'REJECT' : 'HOLD');
 
     // Helper: render BASIC row with appropriate message when SW absent and no data.
-    // Three cases for null/empty:
-    //   1. SMS present but BASIC null → "No percentile (FMCSA insufficient data, not ranked)"
-    //   2. No SMS, SW not connected → "Not reviewed (SaferWatch not connected)"
-    //   3. SW connected or value present → normal basicRow (shows "Not reviewed (no data)" for null)
-    const swNcBasic = (label, val, threshold, srcLabel, zeroNote) => {
+    // Four cases for null/empty:
+    //   1. SMS present + BASIC is SMS-computable but null → "No percentile (FMCSA insufficient data, not ranked)"
+    //   2. SMS present but BASIC not SMS-computable (Crash Indicator, VDO, Hazmat) → "Not reviewed (SaferWatch not connected)"
+    //   3. No SMS, SW not connected → "Not reviewed (SaferWatch not connected)"
+    //   4. SW connected or value present → normal basicRow (shows "Not reviewed (no data)" for null)
+    const swNcBasic = (label, val, threshold, srcLabel, zeroNote, smsComputable = true) => {
       if (d.swNotConnected && (val == null || val === '')) {
-        const text = d.smsIsEstimated
+        const text = (d.smsIsEstimated && smsComputable)
           ? 'No percentile (FMCSA insufficient data, not ranked)'
           : 'Not reviewed (SaferWatch not connected)';
         _twoColRow(doc, L, W,
@@ -376,7 +377,8 @@ export function generateVettingPDF(opts) {
     autoFilledNote(doc, L, W, d, 'unsafeDrivingBasic');
     swNcBasic(
       `Crash Indicator BASIC (${basicActionLabel(cfg.basicCrashIndicatorAction)} at or above ${cfg.basicCrashIndicatorThreshold}%)`,
-      d.crashIndicatorBasic, cfg.basicCrashIndicatorThreshold, src('crashIndicatorBasic'));
+      d.crashIndicatorBasic, cfg.basicCrashIndicatorThreshold, src('crashIndicatorBasic'),
+      null, false);
     swNcBasic(
       `Hours of Service BASIC (${basicActionLabel(cfg.basicHosAction)} at or above ${cfg.basicHosThreshold}%)`,
       d.hosBasic, cfg.basicHosThreshold, src('hosBasic'),
@@ -389,7 +391,8 @@ export function generateVettingPDF(opts) {
     autoFilledNote(doc, L, W, d, 'vehicleMaintenanceBasic');
     swNcBasic(
       `Vehicle Driver-Observed BASIC (${basicActionLabel(cfg.basicVehicleDriverObservedAction)} at or above ${cfg.basicVehicleDriverObservedThreshold}%)`,
-      d.vehicleDriverObservedBasic, cfg.basicVehicleDriverObservedThreshold, src('vehicleDriverObservedBasic'));
+      d.vehicleDriverObservedBasic, cfg.basicVehicleDriverObservedThreshold, src('vehicleDriverObservedBasic'),
+      null, false);
     const dfInfoOnly = Array.isArray(d.smsInformationalBasics) && d.smsInformationalBasics.includes('driverFitness');
     swNcBasic(
       dfInfoOnly
@@ -400,7 +403,8 @@ export function generateVettingPDF(opts) {
     autoFilledNote(doc, L, W, d, 'driverFitnessBasic');
     swNcBasic(
       `Hazardous Materials BASIC (${basicActionLabel(cfg.basicHazmatAction)} at or above ${cfg.basicHazmatThreshold}%)`,
-      d.hazmatBasic, cfg.basicHazmatThreshold, src('hazmatBasic'));
+      d.hazmatBasic, cfg.basicHazmatThreshold, src('hazmatBasic'),
+      null, false);
 
     doc.moveDown(0.4);
 

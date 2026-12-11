@@ -2613,6 +2613,39 @@ export async function runAll() {
       `sourceErrors.authorityGrantDate must be set when grant date is empty, got: ${JSON.stringify(serverFields.sourceErrors)}`);
   }));
 
+  // NF2b. Auth cache miss: merge-generated placeholder → "no grant date in FMCSA records"
+  // Real fetch errors (timeout, HTTP) → "FMCSA did not respond".
+  // The merge auto-sets 'No authority grant date available from FMCSA' when no source
+  // explicitly errored — that's checked data, not an outage.
+  results.push(await t('auth source: merge placeholder → "no grant date", real error → "did not respond"', async () => {
+    const base = {
+      ...CLEAN,
+      swNotConnected: true,
+      authorityGrantDate: '',
+      unsafeDrivingBasic: '', crashIndicatorBasic: '', hosBasic: '',
+      vehicleMaintenanceBasic: '', vehicleDriverObservedBasic: '',
+      driverFitnessBasic: '', hazmatBasic: '',
+      drugAlcoholViolation: false, cargoInsurance: '',
+    };
+
+    // Case 1: merge placeholder → "no grant date in FMCSA records"
+    const r1 = runVettingRules({ ...base, sourceErrors: { authorityGrantDate: 'No authority grant date available from FMCSA' } }, CFG);
+    const noGrant = r1.reasons.some(s => /no grant date in FMCSA records/i.test(s));
+    assert(noGrant, `placeholder should → "no grant date", got: ${JSON.stringify(r1.reasons)}`);
+    const notDidNotRespond1 = !r1.reasons.some(s => /FMCSA did not respond/i.test(s));
+    assert(notDidNotRespond1, `placeholder must NOT say "did not respond", got: ${JSON.stringify(r1.reasons)}`);
+
+    // Case 2: real Socrata timeout → "FMCSA did not respond"
+    const r2 = runVettingRules({ ...base, sourceErrors: { authorityGrantDate: 'Socrata timeout' } }, CFG);
+    const didNotRespond = r2.reasons.some(s => /FMCSA did not respond/i.test(s));
+    assert(didNotRespond, `real error should → "did not respond", got: ${JSON.stringify(r2.reasons)}`);
+
+    // Case 3: no source error at all → "no grant date in FMCSA records"
+    const r3 = runVettingRules({ ...base, sourceErrors: {} }, CFG);
+    const noGrant3 = r3.reasons.some(s => /no grant date in FMCSA records/i.test(s));
+    assert(noGrant3, `no error should → "no grant date", got: ${JSON.stringify(r3.reasons)}`);
+  }));
+
   // NF3. No-SW: empty grant date → rules engine emits note + authority age doesn't fire
   results.push(await t('no-SW: empty grant date → data-gap note + authority-age HOLD', async () => {
     const data = {
