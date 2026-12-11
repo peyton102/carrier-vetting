@@ -16,6 +16,7 @@ import { runVettingRules, DEFAULT_SETTINGS } from '../../lib/rules_engine.js';
 import { generateVettingPDF } from '../../lib/pdf_generator.js';
 import { rowToCfg } from '../../lib/settings.js';
 import { buildSmsOverlay } from '../../lib/sms.js';
+import { buildCarrierSnapshot, filterAlertableReasons, categorizeReason } from '../../lib/monitor.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURES  = join(__dirname, 'fixtures');
@@ -965,6 +966,159 @@ export default async function goldenTests() {
       assert(!allText.toLowerCase().includes('census was unreachable'),
         `should NOT contain "census was unreachable" but got:\n  ${allText}`);
       results.push({ name, pass: true });
+    } catch (e) {
+      results.push({ name, pass: false, error: e.message });
+    }
+  }
+
+  // ── Monitoring golden mode ────────────────────────────────────────────────
+  // Runs every golden carrier through the monitoring recheck path and verifies
+  // no data-gap reasons leak through as alertable. Any alertable reason from
+  // the monitoring path that isn't in the lookup path's reasons = test failure.
+
+  // Build a monitoring-style FMCSA snapshot from the carrier.json fixture
+  // (mirrors monitor.js fetchFMCSASnapshot logic).
+  function buildFmcsaSnapFromFixture(dot) {
+    const carrier = loadFixture(dot, 'carrier.json');
+    if (!carrier) return null;
+    const c = carrier?.content?.carrier || carrier?.content || carrier;
+    if (!c) return null;
+
+    function normAuth(cr) {
+      if ((cr.allowedToOperate || '').toUpperCase() === 'N') return 'Not Authorized';
+      const com = (cr.commonAuthorityStatus || '').toUpperCase();
+      const con = (cr.contractAuthorityStatus || '').toUpperCase();
+      if (com === 'R' || con === 'R') return 'Revocation Pending';
+      if (com === 'A') return 'Active-Common';
+      if (con === 'A') return 'Active-Contract';
+      if (com === 'S' || con === 'S') return 'Suspended';
+      return 'Inactive';
+    }
+    function normRating(raw) {
+      if (!raw) return 'None/Unrated';
+      const r = raw.trim();
+      if (/^S$/i.test(r) || (/satisfactory/i.test(r) && !/un/i.test(r))) return 'Satisfactory';
+      if (/^U$/i.test(r) || /unsatisfactory/i.test(r)) return 'Unsatisfactory';
+      if (/^C$/i.test(r) || /conditional/i.test(r)) return 'Conditional';
+      return 'None/Unrated';
+    }
+
+    return {
+      carrierName:          c.legalName || '',
+      authorityStatus:      normAuth(c),
+      safetyRating:         normRating(c.safetyRating),
+      powerUnits:           c.totalPowerUnits != null ? String(c.totalPowerUnits) : '',
+      inspections24mo:      c.vehicleInsp != null ? String(c.vehicleInsp) : '',
+      truckOosPct:          c.vehicleOosRate != null ? parseFloat(c.vehicleOosRate).toFixed(2) : '',
+      driverOosPct:         c.driverOosRate != null ? parseFloat(c.driverOosRate).toFixed(2) : '',
+      nationalAvgTruckOos:  c.vehicleOosRateNationalAverage != null ? String(c.vehicleOosRateNationalAverage) : '',
+      nationalAvgDriverOos: c.driverOosRateNationalAverage != null ? String(c.driverOosRateNationalAverage) : '',
+      activeFederalOOS:     !!c.outOfServiceDate,
+      hasBrokerAuthority:   (c.brokerAuthorityStatus || '').toUpperCase() === 'A',
+      fmcsaPhone:           c.telephone || c.mcsPhone || c.phone || '',
+      fmcsaLiabilityOnFile:    c.bipdInsuranceOnFile != null ? parseFloat(c.bipdInsuranceOnFile) * 1000 : null,
+      fmcsaLiabilityRequired:  c.bipdRequiredAmount != null ? parseFloat(c.bipdRequiredAmount) * 1000 : null,
+      fmcsaLiabilityIsRequired: (c.bipdInsuranceRequired || '').toUpperCase() || 'U',
+    };
+  }
+
+  // Run one carrier through the monitoring recheck path
+  async function runMonitoringPipeline(dot) {
+    const fmcsaSnap = buildFmcsaSnapFromFixture(dot);
+    if (!fmcsaSnap) return null;
+
+    const meta = loadFixture(dot, 'capture_meta.json');
+    const capturedAt = meta?.capturedAt || '2026-11-24T12:00:00Z';
+
+    // Build auth cache mock supabase — DLS says load is fresh, cache row
+    // comes from auth_history fixture (simulates nightly cache load).
+    const ahFixture = loadFixture(dot, 'auth_history.json');
+    const hasAuthHistory = ahFixture && Array.isArray(ahFixture) && ahFixture.length > 0 && !ahFixture._error;
+    // Build a mock supabase that returns the earliest GRANTED date from fixtures
+    let earliestGrant = '';
+    if (hasAuthHistory) {
+      for (const row of ahFixture) {
+        if ((row.reason || '').toUpperCase() === 'GRANTED' && row.status_change_date) {
+          const d = row.status_change_date.replace(/(\d{4})(\d{2})(\d{2})/, '$1-$2-$3');
+          if (!earliestGrant || d < earliestGrant) earliestGrant = d;
+        }
+      }
+      // Fallback to earliest event if no GRANTED row
+      if (!earliestGrant) {
+        for (const row of ahFixture) {
+          if (row.status_change_date) {
+            const d = row.status_change_date.replace(/(\d{4})(\d{2})(\d{2})/, '$1-$2-$3');
+            if (!earliestGrant || d < earliestGrant) earliestGrant = d;
+          }
+        }
+      }
+    }
+
+    const mockSupabase = {
+      from(table) {
+        const chain = {
+          select()  { return chain; },
+          eq()      { return chain; },
+          maybeSingle() {
+            if (table === 'fmcsa_authority_cache') {
+              if (earliestGrant) {
+                return Promise.resolve({ data: { dot_number: parseInt(dot), earliest_grant_date: earliestGrant, cached_at: capturedAt } });
+              }
+              return Promise.resolve({ data: null });
+            }
+            if (table === 'daily_load_status') {
+              return Promise.resolve({ data: { last_verified_at: capturedAt } });
+            }
+            return Promise.resolve({ data: null });
+          },
+        };
+        return chain;
+      },
+    };
+
+    freezeDate(capturedAt);
+    try {
+      const carrierData = await buildCarrierSnapshot(dot, fmcsaSnap, null, {}, mockSupabase);
+      const result = runVettingRules(carrierData, CFG);
+      return {
+        verdict: result.verdict,
+        tier:    result.tier,
+        reasons: result.reasons,
+        warnings: result.warnings || [],
+        notes:   result.notes || [],
+      };
+    } finally {
+      unfreezeDate();
+    }
+  }
+
+  // Run every golden carrier through the monitoring path and compare with lookup
+  for (const dot of dots) {
+    const name = `MONITOR DOT ${dot} [no-sw]`;
+    try {
+      // Run lookup pipeline (no-sw mode)
+      const lookup = await runPipeline(dot, 'no-sw');
+      if (lookup.error) { results.push({ name, pass: false, error: `lookup failed: ${lookup.error}` }); continue; }
+
+      // Run monitoring pipeline
+      const monitor = await runMonitoringPipeline(dot);
+      if (!monitor) { results.push({ name, pass: false, error: 'Could not build FMCSA snapshot from fixture' }); continue; }
+
+      // Monitoring reasons filtered through alertable filter (with lookup reasons as booking reasons)
+      const alertable = filterAlertableReasons(monitor.reasons, lookup.reasons);
+
+      // No data-gap reasons should survive filtering
+      const dataGap = alertable.filter(r => categorizeReason(r) === 'data_gap');
+      assert(dataGap.length === 0,
+        `monitoring produced data-gap alerts:\n  ${dataGap.join('\n  ')}\n  full monitor reasons: ${JSON.stringify(monitor.reasons)}\n  lookup reasons: ${JSON.stringify(lookup.reasons)}`);
+
+      // No alertable reasons that differ from lookup (the carrier hasn't changed)
+      assert(alertable.length === 0,
+        `monitoring would fire false alert:\n  alertable: ${JSON.stringify(alertable)}\n  monitor reasons: ${JSON.stringify(monitor.reasons)}\n  lookup reasons: ${JSON.stringify(lookup.reasons)}`);
+
+      const spec = GOLDEN?.[dot];
+      const fullName = spec ? `MONITOR DOT ${dot} (${spec.name}) [no-sw]` : name;
+      results.push({ name: fullName, pass: true });
     } catch (e) {
       results.push({ name, pass: false, error: e.message });
     }

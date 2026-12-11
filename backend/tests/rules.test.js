@@ -4,7 +4,7 @@
 import { runVettingRules, DEFAULT_SETTINGS, classifyEmailMatch } from '../lib/rules_engine.js';
 import { generateVettingPDF } from '../lib/pdf_generator.js';
 import { mergeResults, applyToSubmission, detectEdits, validateLookupRow, applyStricterEdits } from '../lib/lookup_merge.js';
-import { refreshInsuranceCancellations, refreshOosOrders, refreshSaferRevocations, refreshMotusSuspensions, runPostRefreshChecks, withLoadTimeout, isDeliveryWithin8Hours, filterAlertableReasons, normalizeInsurerName } from '../lib/monitor.js';
+import { refreshInsuranceCancellations, refreshOosOrders, refreshSaferRevocations, refreshMotusSuspensions, runPostRefreshChecks, withLoadTimeout, isDeliveryWithin8Hours, filterAlertableReasons, normalizeInsurerName, buildCarrierSnapshot } from '../lib/monitor.js';
 import { fmcsaMcLookup, parseSaferInspections, extractGrantDate, fetchSocrataGrantDate } from '../routes/fmcsa.js';
 import { fetchInsuranceHistory } from '../routes/insurance.js';
 import { createHash } from 'crypto';
@@ -4036,12 +4036,15 @@ export async function runAll() {
     assert(/Unsafe Driving/i.test(alertable[0]), `expected Unsafe Driving alert, got: ${alertable[0]}`);
   }));
 
-  results.push(await t('monitoring: no booking reasons → all current reasons alert', async () => {
+  results.push(await t('monitoring: no booking reasons → real reasons alert, data-gap filtered', async () => {
     const currentReasons = [
+      'Auto liability insurance expired',
       'Only 0 vehicle inspections in 24 months (minimum 3 required for reliable percentile evaluation) — route to supervisor for manual review',
     ];
     const alertable = filterAlertableReasons(currentReasons, []);
-    assert(alertable.length === 1, `no booking reasons should mean all current reasons alert`);
+    // Data-gap (low_volume) stripped, real reason (insurance expired) alerts
+    assert(alertable.length === 1, `expected 1 alertable (data-gap filtered), got ${alertable.length}: ${JSON.stringify(alertable)}`);
+    assert(/expired/i.test(alertable[0]), `expected insurance expired, got: ${alertable[0]}`);
   }));
 
   results.push(await t('monitoring: escalation from booking (insurance expiry → expired) still alerts', async () => {
@@ -4115,6 +4118,72 @@ export async function runAll() {
     ];
     const alertable = filterAlertableReasons(currentReasons, bookingReasons);
     assert(alertable.length === 1, `authority age→revoked escalation must alert`);
+  }));
+
+  // ── Braxton 3447652: monitoring with cache grant date → no false alert ────
+  results.push(await t('monitoring: Braxton DOT 3447652 with cache grant date → no authority alert', async () => {
+    // The monitoring buildCarrierSnapshot now fetches grant date from auth cache.
+    // With a fresh DLS and a cache row containing the grant date, the rules engine
+    // should NOT produce "authority age could not be verified".
+    const fmcsaSnap = {
+      carrierName: 'W A BRAXTON & SONS TRANSPORT LLC',
+      authorityStatus: 'Active-Common',
+      safetyRating: 'None/Unrated',
+      powerUnits: '3',
+      inspections24mo: '7',
+      truckOosPct: '0.00',
+      driverOosPct: '0.00',
+      nationalAvgTruckOos: '20.72',
+      nationalAvgDriverOos: '5.51',
+      activeFederalOOS: false,
+      hasBrokerAuthority: false,
+      fmcsaPhone: '7273318488',
+      fmcsaLiabilityOnFile: 1000000,
+      fmcsaLiabilityRequired: 750000,
+      fmcsaLiabilityIsRequired: 'Y',
+    };
+
+    // Mock supabase: cache row has the 2020-07-29 grant date, DLS is fresh
+    const mockSupabase = {
+      from(table) {
+        const chain = {
+          select() { return chain; },
+          eq()     { return chain; },
+          maybeSingle() {
+            if (table === 'fmcsa_authority_cache')
+              return Promise.resolve({ data: { dot_number: 3447652, earliest_grant_date: '2020-07-29', cached_at: '2026-12-09T06:00:00Z' } });
+            if (table === 'daily_load_status')
+              return Promise.resolve({ data: { last_verified_at: '2026-12-09T06:00:00Z' } });
+            return Promise.resolve({ data: null });
+          },
+        };
+        return chain;
+      },
+    };
+
+    const snap = await buildCarrierSnapshot('3447652', fmcsaSnap, null, {}, mockSupabase);
+    assert(snap.authorityGrantDate === '2020-07-29',
+      `expected grant date 2020-07-29, got '${snap.authorityGrantDate}'`);
+
+    const result = runVettingRules(snap, DEFAULT_SETTINGS);
+    const allText = [...result.reasons, ...(result.warnings || []), ...(result.notes || [])].join(' | ');
+    assert(!allText.includes('could not be verified'),
+      `should NOT produce "could not be verified" alert:\n  reasons: ${JSON.stringify(result.reasons)}\n  warnings: ${JSON.stringify(result.warnings)}`);
+  }));
+
+  // ── Data-gap reasons never fire monitoring alerts ────────────────────────
+  results.push(await t('monitoring: data-gap reasons never fire alerts', async () => {
+    const dataGapReasons = [
+      'Authority age could not be verified: no grant date in FMCSA records. Confirm authority age before booking.',
+      'Authority age could not be verified: FMCSA did not respond. Re-run vetting or confirm authority age before booking.',
+      'Only 0 vehicle inspections in 24 months (minimum 3 required for reliable percentile evaluation) — route to supervisor for manual review',
+      'Inspection volume sufficient but no BASIC percentile scores entered — route to manual review',
+      'Inspection count not provided — route to manual review',
+      'Cannot verify identity: no phone number found on FMCSA record for this DOT — confirm carrier identity manually before booking',
+    ];
+    const alertable = filterAlertableReasons(dataGapReasons, []);
+    assert(alertable.length === 0,
+      `data-gap reasons should all be filtered: ${JSON.stringify(alertable)}`);
   }));
 
   return results;

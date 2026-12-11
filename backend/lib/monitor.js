@@ -12,6 +12,7 @@ import { fetchSettings }   from './settings.js';
 import { decrypt }         from './encryption.js';
 import { runVettingRules } from './rules_engine.js';
 import { fetchInsuranceHistory } from '../routes/insurance.js';
+import { fetchSocrataGrantDate } from '../routes/fmcsa.js';
 import { SOCRATA_BASE, socrataFetch } from './socrata.js';
 
 const FMCSA_BASE = 'https://mobile.fmcsa.dot.gov/qc/services';
@@ -310,15 +311,23 @@ async function fetchPendingCancellation(dot, supabase) {
 }
 
 // ── Merge FMCSA + SW snapshots into a runVettingRules-compatible object ────────
-// authorityGrantDate is intentionally left blank — authority age is not re-checked
-// during monitoring. Monitoring only detects degradation from an already-approved state.
 
-function buildCarrierSnapshot(fmcsa, sw, pending = {}) {
+export async function buildCarrierSnapshot(dot, fmcsa, sw, pending = {}, supabase = null) {
+  // Fetch authority grant date from cache (same source as initial vetting).
+  // Uses fetchSocrataGrantDate which checks fmcsa_authority_cache → DLS → live Socrata.
+  let grantDate = '';
+  try {
+    const socrata = await fetchSocrataGrantDate(dot, { supabase: supabase || undefined });
+    if (socrata.date) grantDate = socrata.date;
+  } catch (e) {
+    console.warn(`[MONITOR] Authority grant date fetch failed for DOT ${dot}: ${e.message}`);
+  }
+
   const snap = {
     // From FMCSA (authoritative for authority/rating/OOS/inspections)
     carrierName:               fmcsa.carrierName,
     authorityStatus:           fmcsa.authorityStatus,
-    authorityGrantDate:        '',   // skip age re-check during monitoring
+    authorityGrantDate:        grantDate,
     safetyRating:              fmcsa.safetyRating,
     powerUnits:                fmcsa.powerUnits,
     inspections24mo:           fmcsa.inspections24mo,
@@ -389,11 +398,12 @@ function buildCarrierSnapshot(fmcsa, sw, pending = {}) {
 // Maps a reason string to a stable category key. Used to detect whether a
 // monitoring reason was already present (and overridden) during initial vetting.
 
-function categorizeReason(text) {
+export function categorizeReason(text) {
   if (/Auto liability insurance expired/i.test(text))        return 'auto_insurance_expired';
   if (/Auto liability insurance expires/i.test(text))        return 'auto_insurance_expiry';
   if (/Cargo insurance expired/i.test(text))                 return 'cargo_insurance_expired';
   if (/Cargo insurance expires/i.test(text))                 return 'cargo_insurance_expiry';
+  if (/authority age.*could not be verified/i.test(text))      return 'data_gap';
   if (/authority age/i.test(text))                           return 'authority_age';
   if (/Operating authority/i.test(text))                     return 'authority_status';
   if (/FMCSA safety rating/i.test(text))                     return 'safety_rating';
@@ -421,6 +431,12 @@ function categorizeReason(text) {
   if (/Carrier Assure grade/i.test(text))                    return 'carrier_assure_grade';
   if (/Pending insurance cancellation/i.test(text))          return 'pending_cancellation';
   if (/FMCSA.*unreachable/i.test(text))                      return 'fmcsa_cannot_verify';
+  // Data-gap reasons — missing data, not a real carrier change
+  if (/could not be verified/i.test(text))                    return 'data_gap';
+  if (/not reviewed/i.test(text))                             return 'data_gap';
+  if (/FMCSA did not respond/i.test(text))                    return 'data_gap';
+  if (/no phone number found/i.test(text))                    return 'data_gap';
+  if (/0 vehicle inspections/i.test(text))                    return 'data_gap';
   // Fallback: use raw text prefix — guarantees unknown reasons always alert
   return `unknown:${text.slice(0, 40)}`;
 }
@@ -436,15 +452,27 @@ const ESCALATIONS = {
   'authority_age':          ['authority_status'],  // age HOLD → authority revoked RED
 };
 
+// Data-gap reasons represent missing data, not real carrier status changes.
+// They must NEVER fire a "Carrier Status Change" alert.
+const DATA_GAP_CATEGORIES = new Set([
+  'data_gap',        // "could not be verified", "not reviewed", "FMCSA did not respond", etc.
+  'no_basic_data',   // "no BASIC percentile scores" (monitoring has no SMS/SW BASICs)
+  'low_volume',      // "Only N vehicle inspections" — data gap, not a carrier change
+  'no_inspection_count', // "Inspection count not provided"
+]);
+
 /**
  * Given the current vetting reasons and the reasons that were overridden at
  * booking time, return only the reasons that need a new alert:
+ *  - Data-gap reasons → always suppress (not real changes)
  *  - New category not present at override time → alert
  *  - Same category as overridden reason → suppress
  *  - Escalation of an overridden reason (HOLD → RED) → alert
  */
 export function filterAlertableReasons(currentReasons, overriddenReasons) {
-  if (!overriddenReasons?.length) return currentReasons;
+  // Always strip data-gap reasons — they are never alertable
+  const realReasons = currentReasons.filter(r => !DATA_GAP_CATEGORIES.has(categorizeReason(r)));
+  if (!overriddenReasons?.length) return realReasons;
 
   const overriddenCats = new Set(overriddenReasons.map(categorizeReason));
 
@@ -456,7 +484,7 @@ export function filterAlertableReasons(currentReasons, overriddenReasons) {
     }
   }
 
-  return currentReasons.filter(reason => {
+  return realReasons.filter(reason => {
     const cat = categorizeReason(reason);
     if (escalatedFromOverride.has(cat)) return true;  // severity increased → alert
     if (overriddenCats.has(cat))        return false; // same issue, already overridden → suppress
@@ -562,7 +590,7 @@ async function checkSingleLoad(load, settings, tenantEmail, supabase, webKey, sw
     }
 
     const pending     = await fetchPendingCancellation(load.dot_number, supabase);
-    const carrierData = buildCarrierSnapshot(fmcsaSnap, swSnap, pending);
+    const carrierData = await buildCarrierSnapshot(load.dot_number, fmcsaSnap, swSnap, pending, supabase);
     const result      = runVettingRules(carrierData, settings);
 
     if (result.tier !== 'GREEN') {
@@ -863,7 +891,7 @@ async function checkWatchedCarrier(carrier, settings, tenantEmail, supabase, web
   }
 
   const pending     = await fetchPendingCancellation(carrier.dot_number, supabase);
-  const carrierData = buildCarrierSnapshot(fmcsaSnap, swSnap, pending);
+  const carrierData = await buildCarrierSnapshot(carrier.dot_number, fmcsaSnap, swSnap, pending, supabase);
   const result      = runVettingRules(carrierData, settings);
 
   baseUpdate.last_truck_oos_pct    = carrierData.truckOosPct  ? parseFloat(carrierData.truckOosPct)  : null;
