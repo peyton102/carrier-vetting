@@ -29,9 +29,9 @@
   },
   "1887601": {
     "name": "BLUE PARROT TRANSPORT INC",
-    "no-sw": { "verdict": "HOLD", "keyReasons": ["Authority age could not be verified"],
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["no grant date in FMCSA records"],
                "pdfContains": ["No percentile (FMCSA insufficient data, not ranked)"],
-               "pdfNotContains": ["0.00% (Estimated"] },
+               "pdfNotContains": ["0.00% (Estimated", "FMCSA did not respond"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "1967437": {

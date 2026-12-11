@@ -613,12 +613,12 @@ function parseYmd(s) {
   return isNaN(d.getTime()) ? null : d;
 }
 
-export async function fetchSocrataGrantDate(dot) {
+export async function fetchSocrataGrantDate(dot, opts = {}) {
   const t = Date.now();
 
   // ── 1. Try nightly-loaded DB cache first (fast, reliable) ──────────────
   try {
-    const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+    const sb = opts.supabase || createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
     const { data: cached } = await sb
       .from('fmcsa_authority_cache')
       .select('earliest_grant_date,earliest_event_date,earliest_event_reason,reinstatement,loaded_at')
@@ -640,6 +640,22 @@ export async function fetchSocrataGrantDate(dot) {
         return { date: grantDate || earliestEventDate || '', error: null, reinstatementNote, reinstatement, fromCache: true, earliestEventDate, earliestEventReason };
       }
       console.log(`[AUTH-HIST] DB cache stale for DOT ${dot} (${Math.round(age / 3600000)}h old), trying Socrata`);
+    } else {
+      // Cache miss — if the nightly AUTH-CACHE load succeeded recently, FMCSA
+      // simply has no authority history for this DOT.  No need to call Socrata.
+      const { data: dls } = await sb
+        .from('daily_load_status')
+        .select('last_verified_at')
+        .eq('table_name', 'fmcsa_authority_cache')
+        .maybeSingle();
+      if (dls?.last_verified_at) {
+        const loadAge = Date.now() - new Date(dls.last_verified_at).getTime();
+        if (loadAge < 48 * 60 * 60 * 1000) {
+          console.log(`[AUTH-HIST] DB cache miss for DOT ${dot} — AUTH-CACHE load is fresh (${Math.round(loadAge / 3600000)}h), treating as no records`);
+          return { date: '', error: null, fromCache: true };
+        }
+        console.log(`[AUTH-HIST] DB cache miss for DOT ${dot} — AUTH-CACHE load is stale (${Math.round(loadAge / 3600000)}h), trying Socrata`);
+      }
     }
   } catch (e) {
     console.warn(`[AUTH-HIST] DB cache read failed for DOT ${dot}: ${e.message}`);

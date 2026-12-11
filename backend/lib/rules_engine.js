@@ -683,8 +683,13 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
 
   // Authority age — no grant date at all (no GRANTED row and no earliest-event fallback).
   // Missing data is never an auto-REJECT; cap at HOLD regardless of tenant action.
+  // "FMCSA did not respond" only for actual fetch errors (timeout, HTTP failure).
+  // The merge sets a generic placeholder ('No authority grant date available from FMCSA')
+  // when no source explicitly errored — that means the data was checked, just not available.
   if (authorityDays === null && cfg.authorityMinDays > 0 && !d.authorityGrantDate) {
-    if (srcErr.authorityGrantDate) {
+    const authErr = srcErr.authorityGrantDate;
+    const isFetchError = authErr && authErr !== 'No authority grant date available from FMCSA';
+    if (isFetchError) {
       yellow.push('Authority age could not be verified: FMCSA did not respond. Re-run vetting or confirm authority age before booking.');
     } else {
       yellow.push('Authority age could not be verified: no grant date in FMCSA records. Confirm authority age before booking.');

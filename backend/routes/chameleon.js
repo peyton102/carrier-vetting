@@ -41,7 +41,7 @@ const SHARED_SERVICE_THRESHOLD = 5;  // >5 sharing same value → shared service
 
 // Increment when the cache result shape changes (new fields added/removed) so stale
 // cache entries are automatically invalidated rather than served with missing fields.
-const CACHE_VERSION = '4';
+const CACHE_VERSION = '5';
 
 function ms(start) { return `${Date.now() - start}ms`; }
 
@@ -609,10 +609,11 @@ async function _chameleonCore(dot, tenantSlug, supabase, cfg) {
                      e?.code === 'ECONNRESET'  || e?.code === 'ENOTFOUND' ||
                      e?.code === 'ECONNREFUSED';
 
-    // Census fallback: if we have a cached result (v3 or v4) with census data
-    // (fmcsaRegisteredEmail), return it so the identity check still works — only
-    // chameleon matches are stale. Prevents spurious "census unreachable" HOLDs.
-    if (cached?.result?.fmcsaRegisteredEmail != null) {
+    // Census fallback: if we have a cached result with census data, return it so
+    // the identity check still works — only chameleon matches are stale.
+    // v5+ always stores email (even null); v3/v4 only usable if email was non-null.
+    const cv = parseInt(cached?.result?.cacheVersion, 10) || 0;
+    if (cv >= 5 || cached?.result?.fmcsaRegisteredEmail != null) {
       const cr = cached.result;
       console.log(`[CHAMELEON] DOT ${dot}: live failed, falling back to cached census from ${cached.pulled_at}`);
       return {

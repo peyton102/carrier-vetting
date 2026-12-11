@@ -515,7 +515,7 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
     // Census fallback: if chameleon failed but returned cached census data
     // (censusCachedAt + fmcsaRegisteredEmail), the email is still valid for
     // identity checks — only chameleon matches are stale.
-    const hasCensusFallback = !!(chameleon.censusCachedAt && chameleon.fmcsaRegisteredEmail != null);
+    const hasCensusFallback = !!(chameleon.censusCachedAt);
     const emailNotReviewed  = notReviewed && !hasCensusFallback;
 
     setScalar('fmcsaChameleonNotReviewed', notReviewed,                 'chameleon', 'FMCSA');

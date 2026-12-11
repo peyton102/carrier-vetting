@@ -469,9 +469,30 @@ function unfreezeDate() {
   globalThis.Date = OriginalDate;
 }
 
+// ── Mock Supabase for auth cache DLS check ──────────────────────────────────
+// Returns no cache row + fresh daily_load_status, so a cache miss for a DOT
+// whose auth_history fixture is empty/errored is treated as "no records"
+// instead of making a live Socrata call that would fail.
+function buildAuthCacheSupaMock(capturedAt) {
+  return {
+    from(table) {
+      const chain = {
+        select()  { return chain; },
+        eq()      { return chain; },
+        maybeSingle() {
+          if (table === 'fmcsa_authority_cache') return Promise.resolve({ data: null });
+          if (table === 'daily_load_status')     return Promise.resolve({ data: { last_verified_at: capturedAt } });
+          return Promise.resolve({ data: null });
+        },
+      };
+      return chain;
+    },
+  };
+}
+
 // ── Run one carrier through the full pipeline ───────────────────────────────
 
-async function runPipeline(dot, mode, fixtureDir) {
+async function runPipeline(dot, mode, fixtureDir, opts = {}) {
   const origFetch = globalThis.fetch;
   const mockFetch = createFetchMock(dot, fixtureDir);
   globalThis.fetch = mockFetch;
@@ -480,6 +501,15 @@ async function runPipeline(dot, mode, fixtureDir) {
   const meta = loadFixture(fixtureDir || dot, 'capture_meta.json');
   const capturedAt = meta?.capturedAt || '2026-11-24T12:00:00Z';
   freezeDate(capturedAt);
+
+  // Auto-inject auth cache mock for DOTs whose auth_history fixture is empty/errored.
+  // When the nightly AUTH-CACHE load succeeded, a cache miss means "no records" —
+  // the mock supabase provides a fresh daily_load_status so the code short-circuits.
+  if (!opts.authCacheOpts) {
+    const ahFixture = loadFixture(fixtureDir || dot, 'auth_history.json');
+    const ahEmpty = !ahFixture || (Array.isArray(ahFixture) && ahFixture.length === 0) || ahFixture._error;
+    if (ahEmpty) opts.authCacheOpts = { supabase: buildAuthCacheSupaMock(capturedAt) };
+  }
 
   const origKey = process.env.FMCSA_WEBKEY;
   process.env.FMCSA_WEBKEY = 'golden-test-stub';
@@ -501,7 +531,7 @@ async function runPipeline(dot, mode, fixtureDir) {
     // 2. Socrata authority grant date fallback (same logic as lookup.js)
     const swNotConnected = mode === 'no-sw';
     if (!fmcsaCannotVerify && fmcsa && !fmcsa.authorityGrantDate && swNotConnected) {
-      const socrata = await fetchSocrataGrantDate(dot);
+      const socrata = await fetchSocrataGrantDate(dot, opts.authCacheOpts || {});
       if (socrata.date) {
         fmcsa.authorityGrantDate = socrata.date;
         if (!fmcsa.filledFields?.includes('authorityGrantDate')) {
@@ -525,8 +555,8 @@ async function runPipeline(dot, mode, fixtureDir) {
     const history = await fetchInsuranceHistory(dot);
     const insurance = buildInsuranceResult(dot, history);
 
-    // 4. Chameleon mock (from enforcement DB fixtures)
-    const chameleon = buildChameleonResponse(dot);
+    // 4. Chameleon mock (from enforcement DB fixtures, or override for scenario tests)
+    const chameleon = opts.chameleonOverride || buildChameleonResponse(dot);
 
     // 5. SaferWatch response (SW mode only — parse saved XML)
     let sw = null;
@@ -591,6 +621,8 @@ async function runPipeline(dot, mode, fixtureDir) {
     // Fixed dispatcher inputs
     if (!browserData.dispatcherPhone && fmcsa?.phone) browserData.dispatcherPhone = fmcsa.phone;
     if (!browserData.dispatcherEmail && fmcsa?.email) browserData.dispatcherEmail = fmcsa.email;
+    // Scenario tests can inject a contactEmail for email identity checks
+    if (opts.contactEmail) browserData.contactEmail = opts.contactEmail;
 
     const savedLookup = { auto_filled: autoFilled, server_fields: serverFields, field_sources: fieldSources };
     const carrierData = applyToSubmission(savedLookup, browserData);
@@ -871,6 +903,70 @@ export default async function goldenTests() {
       } catch (e) {
         results.push({ name, pass: false, error: e.message });
       }
+    }
+  }
+
+  // ── Scenario tests ──────────────────────────────────────────────────────────
+
+  // Fix 3: UGN census_fail — census unreachable but v5 chameleon cache has email.
+  // Old code: hasCensusFallback required non-null email → false when email=null → HOLD.
+  // New code: hasCensusFallback only checks censusCachedAt → true → email check runs → APPROVE.
+  {
+    const name = 'UGN census_fail (null cached email) [no-sw]';
+    try {
+      const chameleonOverride = {
+        notReviewed: true,
+        censusCachedAt: '2026-11-25T06:00:00Z',
+        fmcsaRegisteredEmail: null,   // v5 cache, carrier has no email on file
+        fmcsaRegisteredPhone: null,
+        fmcsaRegisteredAddress: null,
+        timedOut: true,
+      };
+      const actual = await runPipeline('2939905', 'no-sw', null, {
+        chameleonOverride,
+        contactEmail: 'dispatch@ugnlogistics.com',
+      });
+      assert(actual.verdict === 'APPROVE',
+        `expected APPROVE, got ${actual.verdict}\n  reasons: ${JSON.stringify(actual.reasons)}\n  warnings: ${JSON.stringify(actual.warnings)}`);
+      const allText = [...actual.reasons, ...(actual.warnings || []), ...(actual.notes || [])].join(' | ');
+      assert(!allText.toLowerCase().includes('census unreachable'),
+        `should NOT contain "census unreachable" but got:\n  ${allText}`);
+      assert(!allText.toLowerCase().includes('census was unreachable'),
+        `should NOT contain "census was unreachable" but got:\n  ${allText}`);
+      results.push({ name, pass: true });
+    } catch (e) {
+      results.push({ name, pass: false, error: e.message });
+    }
+  }
+
+  // Fix 3: UGN census_fail — email MATCH from cache.
+  // Chameleon cache fallback provides the carrier's registered email; identity check
+  // compares dispatcher-entered email against cache and returns MATCH.
+  {
+    const name = 'UGN census_fail (email MATCH from cache) [no-sw]';
+    try {
+      const chameleonOverride = {
+        notReviewed: true,
+        censusCachedAt: '2026-11-25T06:00:00Z',
+        fmcsaRegisteredEmail: 'dispatch@ugnlogistics.com',
+        fmcsaRegisteredPhone: '2677026001',
+        fmcsaRegisteredAddress: '745 BRISTOL PIKE, MORRISVILLE, PA',
+        timedOut: true,
+      };
+      const actual = await runPipeline('2939905', 'no-sw', null, {
+        chameleonOverride,
+        contactEmail: 'dispatch@ugnlogistics.com',
+      });
+      assert(actual.verdict === 'APPROVE',
+        `expected APPROVE, got ${actual.verdict}\n  reasons: ${JSON.stringify(actual.reasons)}\n  warnings: ${JSON.stringify(actual.warnings)}`);
+      const allText = [...actual.reasons, ...(actual.warnings || []), ...(actual.notes || [])].join(' | ');
+      assert(!allText.toLowerCase().includes('census unreachable'),
+        `should NOT contain "census unreachable" but got:\n  ${allText}`);
+      assert(!allText.toLowerCase().includes('census was unreachable'),
+        `should NOT contain "census was unreachable" but got:\n  ${allText}`);
+      results.push({ name, pass: true });
+    } catch (e) {
+      results.push({ name, pass: false, error: e.message });
     }
   }
 
