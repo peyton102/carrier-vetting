@@ -406,6 +406,54 @@ export function buildSmsOverlay(estimate, metaAsOf, now = new Date()) {
   };
 }
 
+// ── Shared SMS-to-snapshot applicator ────────────────────────────────────────
+// Used by both lookup_merge.js (initial vetting) and monitor.js (rechecks).
+// Applies SMS BASIC percentiles and drug/alcohol to a carrier data object.
+// Mutates `snap` in place. Only fills fields that are currently empty/null.
+//
+// Returns { drugAlcoholResult } for callers that need the detail string.
+
+const SMS_BASIC_MAP = {
+  unsafeDriving:      'unsafeDrivingBasic',
+  hos:                'hosBasic',
+  vehicleMaintenance: 'vehicleMaintenanceBasic',
+  driverFitness:      'driverFitnessBasic',
+};
+
+export function applySmsToSnapshot(snap, sms) {
+  if (!sms?.smsIsEstimated) return { drugAlcoholResult: null };
+
+  const pcts = sms.smsEstimatedBasics ?? {};
+
+  // Fill BASIC percentiles (never overwrite existing values)
+  for (const [smsKey, formField] of Object.entries(SMS_BASIC_MAP)) {
+    const pct = pcts[smsKey];
+    if (pct != null && !snap[formField]) snap[formField] = String(pct);
+  }
+
+  // Drug/alcohol from SMS
+  let drugAlcoholResult = null;
+  if (snap.drugAlcoholViolation == null) {
+    const violCount = sms.smsContrSubstInspWViol;
+    if (violCount != null && violCount > 0) {
+      snap.drugAlcoholViolation = true;
+      drugAlcoholResult = { value: true, source: `Auto-filled from FMCSA SMS dataset — ${violCount} inspection(s) with controlled substance/alcohol violations` };
+    } else if (sms.smsContrSubstAc === true) {
+      snap.drugAlcoholViolation = true;
+      drugAlcoholResult = { value: true, source: `Auto-filled from FMCSA SMS dataset — acute controlled substance/alcohol violation flag` };
+    } else if (violCount != null && violCount === 0 && sms.smsContrSubstAc === false) {
+      snap.drugAlcoholViolation = false;
+      drugAlcoholResult = { value: false, source: `Auto-filled from FMCSA SMS dataset — no violations found` };
+    }
+  }
+
+  // Metadata for rules engine
+  snap.smsIsEstimated         = true;
+  snap.smsInformationalBasics = sms.smsInformationalBasics ?? [];
+
+  return { drugAlcoholResult };
+}
+
 // ── Size estimation ─────────────────────────────────────────────────────────
 // The SMS dataset has ~550K active carriers. Each sms_basic_estimates row:
 //   dot_number (text, ~8B avg) + in_sms_dataset (bool, 1B) + 7 smallint (14B) +

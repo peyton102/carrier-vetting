@@ -8,6 +8,8 @@
 //
 // No network calls, no DB — importable in offline tests.
 
+import { applySmsToSnapshot } from './sms.js';
+
 // Parse a date string in MM/DD/YYYY or YYYY-MM-DD format → Date or null.
 function parseDate(s) {
   if (!s) return null;
@@ -397,55 +399,29 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
     })();
     const smsSourceLabel = `Estimated, FMCSA SMS ${monthLabel}`;
 
-    // Map SMS BASIC keys → form field names
-    const SMS_BASIC_MAP = {
-      unsafeDriving:        'unsafeDrivingBasic',
-      hos:                  'hosBasic',
-      vehicleMaintenance:   'vehicleMaintenanceBasic',
-      controlledSubstances: 'controlledSubstancesBasic',  // not a standard form field, skip
-      driverFitness:        'driverFitnessBasic',
-    };
-
     if (swNotConnected) {
-      // No-SW mode: fill BASICs into autoFilled (never overwrite SW values).
-      // Only real stored percentiles (including 0) are filled. A null percentile
-      // means FMCSA didn't rank the carrier for that BASIC (insufficient data) —
-      // it stays null so the cert can show "No percentile" instead of a false 0%.
-      for (const [smsKey, formField] of Object.entries(SMS_BASIC_MAP)) {
-        if (formField === 'controlledSubstancesBasic') continue; // CS handled via drugAlcohol
-        const pct = pcts[smsKey];
-        if (pct != null && !autoFilled[formField]) {
-          setScalar(formField, String(pct), 'sms', smsSourceLabel);
+      // Apply SMS BASICs + drug/alcohol via shared function (also used by monitoring).
+      // Build a temp object matching the snapshot shape, apply, then copy results to autoFilled.
+      const tmpSnap = {
+        unsafeDrivingBasic:      autoFilled.unsafeDrivingBasic      ? autoFilled.unsafeDrivingBasic.value : '',
+        hosBasic:                autoFilled.hosBasic                ? autoFilled.hosBasic.value : '',
+        vehicleMaintenanceBasic: autoFilled.vehicleMaintenanceBasic ? autoFilled.vehicleMaintenanceBasic.value : '',
+        driverFitnessBasic:      autoFilled.driverFitnessBasic      ? autoFilled.driverFitnessBasic.value : '',
+        drugAlcoholViolation:    autoFilled.drugAlcoholViolation    ? (autoFilled.drugAlcoholViolation.value === 'true' ? true : autoFilled.drugAlcoholViolation.value === 'false' ? false : null) : null,
+      };
+      const { drugAlcoholResult } = applySmsToSnapshot(tmpSnap, sms);
+
+      // Copy BASIC percentiles into autoFilled
+      for (const field of ['unsafeDrivingBasic', 'hosBasic', 'vehicleMaintenanceBasic', 'driverFitnessBasic']) {
+        if (tmpSnap[field] && !autoFilled[field]) {
+          setScalar(field, tmpSnap[field], 'sms', smsSourceLabel);
         }
       }
 
-      // Drug/alcohol: check contr_subst_insp_w_viol (any violation) first,
-      // then contr_subst_ac (acute flag). Any inspection with a CS violation
-      // in the last 24 months means the answer is "Yes".
-      // null violation count = column not yet populated → unknown, stay null.
-      if (!autoFilled.drugAlcoholViolation) {
-        const violCount = sms.smsContrSubstInspWViol;  // null = unknown
-        if (violCount != null && violCount > 0) {
-          setScalar('drugAlcoholViolation', true, 'sms', smsSourceLabel);
-          serverFields.smsDrugAlcohol = {
-            value: true,
-            source: `Auto-filled from FMCSA SMS dataset — ${violCount} inspection(s) with controlled substance/alcohol violations`,
-          };
-        } else if (sms.smsContrSubstAc === true) {
-          setScalar('drugAlcoholViolation', true, 'sms', smsSourceLabel);
-          serverFields.smsDrugAlcohol = {
-            value: true,
-            source: `Auto-filled from FMCSA SMS dataset — acute controlled substance/alcohol violation flag`,
-          };
-        } else if (violCount != null && violCount === 0 && sms.smsContrSubstAc === false) {
-          // Only safe to say "no violation" when BOTH sources confirm clean
-          setScalar('drugAlcoholViolation', false, 'sms', smsSourceLabel);
-          serverFields.smsDrugAlcohol = {
-            value: false,
-            source: `Auto-filled from FMCSA SMS dataset — no violations found`,
-          };
-        }
-        // Either source null/unknown → leave drugAlcoholViolation unset
+      // Copy drug/alcohol result
+      if (drugAlcoholResult && !autoFilled.drugAlcoholViolation) {
+        setScalar('drugAlcoholViolation', drugAlcoholResult.value, 'sms', smsSourceLabel);
+        serverFields.smsDrugAlcohol = drugAlcoholResult;
       }
 
       // Propagate SMS metadata for rules engine

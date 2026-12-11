@@ -13,7 +13,8 @@ import { decrypt }         from './encryption.js';
 import { runVettingRules } from './rules_engine.js';
 import { fetchInsuranceHistory } from '../routes/insurance.js';
 import { fetchSocrataGrantDate } from '../routes/fmcsa.js';
-import { buildSmsOverlay }      from './sms.js';
+import { buildSmsOverlay, applySmsToSnapshot } from './sms.js';
+import { parseSaferInspections } from '../routes/fmcsa.js';
 import { SOCRATA_BASE, socrataFetch } from './socrata.js';
 
 const FMCSA_BASE = 'https://mobile.fmcsa.dot.gov/qc/services';
@@ -301,14 +302,15 @@ async function fetchPendingCancellation(dot, supabase) {
       .select('effective_date, status')
       .eq('dot_number', dot)
       .maybeSingle();
-    if (!row) return { pending: false, cancellationDate: '' };
+    if (!row) return { pending: false, lapsed: false, cancellationDate: '' };
     return {
-      pending: true,
+      pending: row.status !== 'lapsed',
+      lapsed:  row.status === 'lapsed',
       cancellationDate: row.effective_date || '',
     };
   } catch (e) {
     console.warn(`[MONITOR] insurance_cancellations lookup failed for DOT ${dot}: ${e.message}`);
-    return { pending: false, cancellationDate: '' };
+    return { pending: false, lapsed: false, cancellationDate: '' };
   }
 }
 
@@ -364,7 +366,10 @@ export async function buildCarrierSnapshot(dot, fmcsa, sw, pending = {}, supabas
     fmcsaLiabilityIsRequired:  fmcsa.fmcsaLiabilityIsRequired ?? 'U',
     // Not relevant during monitoring
     carrierAssureGrade:        '',
-    pendingInsuranceCancellation: pending.pending ?? false,
+    pendingInsuranceCancellation: !!(pending.pending || pending.lapsed),
+    bipdCancelPending:           pending.pending ?? false,
+    bipdCancelLapsed:            pending.lapsed  ?? false,
+    bipdCancelEffectiveDate:     pending.cancellationDate ?? '',
     insuranceCancellationDate:   pending.cancellationDate ?? '',
     fmcsaCannotVerify:         false,
     // Flag so rules engine skips null drugAlcoholViolation HOLD
@@ -394,33 +399,92 @@ export async function buildCarrierSnapshot(dot, fmcsa, sw, pending = {}, supabas
     if (sw.insuranceDataAsOf)            snap.insuranceDataAsOf            = sw.insuranceDataAsOf;
   }
 
-  // SMS BASIC overlay — same logic as lookup_merge for no-SW tenants.
+  // SMS BASIC overlay — shared function used by both lookup_merge and monitoring.
   // Fills estimated percentiles so monitoring has the same BASIC data as initial vetting.
+  // _monitoringContext stays true: it suppresses the phone-identity check and the
+  // drug/alcohol "not answered" HOLD. When SMS fills drugAlcoholViolation to non-null,
+  // the rules engine naturally skips the null-HOLD — no need to clear the flag.
   if (sms?.smsIsEstimated && !sw) {
-    const pcts = sms.smsEstimatedBasics ?? {};
-    const SMS_BASIC_MAP = {
-      unsafeDriving:      'unsafeDrivingBasic',
-      hos:                'hosBasic',
-      vehicleMaintenance: 'vehicleMaintenanceBasic',
-      driverFitness:      'driverFitnessBasic',
-    };
-    for (const [smsKey, formField] of Object.entries(SMS_BASIC_MAP)) {
-      const pct = pcts[smsKey];
-      if (pct != null && !snap[formField]) snap[formField] = String(pct);
-    }
-    // Drug/alcohol from SMS (same logic as lookup_merge)
-    if (snap.drugAlcoholViolation == null) {
-      const violCount = sms.smsContrSubstInspWViol;
-      if (violCount != null && violCount > 0) {
-        snap.drugAlcoholViolation = true;
-      } else if (sms.smsContrSubstAc === true) {
-        snap.drugAlcoholViolation = true;
-      } else if (violCount != null && violCount === 0 && sms.smsContrSubstAc === false) {
-        snap.drugAlcoholViolation = false;
+    applySmsToSnapshot(snap, sms);
+  }
+
+  // Self-enforcement DB queries (same tables as chameleon.js getBadReasons).
+  // Catches OOS orders, revocations, suspensions that happen mid-load.
+  if (supabase) {
+    try {
+      const dotNum = parseInt(dot, 10) || dot;
+      const [
+        { data: oosRows },
+        { data: revRows },
+        { data: noticeRows },
+        { data: motusRows },
+        { data: motusNoticeRows },
+        { data: lapsedRow },
+      ] = await Promise.all([
+        supabase.from('oos_orders')              .select('oos_reason,oos_date,rescind_date')  .eq('dot_number', dotNum).limit(5),
+        supabase.from('safer_revocations')       .select('order_type_desc,effective_date')    .eq('dot_number', dotNum).limit(5),
+        supabase.from('safer_revocation_notices').select('order_type_desc,serve_date')        .eq('dot_number', dotNum).limit(5),
+        supabase.from('motus_suspensions')       .select('order_type_desc,effective_date')    .eq('dot_number', dotNum).limit(5),
+        supabase.from('motus_suspension_notices').select('order_type_desc,serve_date')        .eq('dot_number', dotNum).limit(5),
+        supabase.from('insurance_cancellations') .select('effective_date').eq('dot_number', dotNum).eq('status', 'lapsed').maybeSingle(),
+      ]);
+
+      const selfEnforcement = [];
+      for (const o of (oosRows ?? [])) {
+        const rescindDate = o.rescind_date ?? null;
+        selfEnforcement.push({
+          type: 'oos', description: `OOS order: ${o.oos_reason ?? ''}`,
+          date: o.oos_date ?? null, rescindDate, stillActive: !rescindDate, eventDate: o.oos_date ?? null,
+        });
+        // Active OOS order overrides the FMCSA outOfServiceDate field
+        if (!rescindDate) snap.activeFederalOOS = true;
       }
+      for (const r of (revRows ?? [])) {
+        const d = r.effective_date ?? null;
+        selfEnforcement.push({ type: 'revocation', description: r.order_type_desc, date: d, rescindDate: null, stillActive: true, eventDate: d });
+      }
+      for (const n of (noticeRows ?? [])) {
+        const serveLabel = n.serve_date ? `served ${n.serve_date}` : '(serve date unknown)';
+        selfEnforcement.push({ type: 'revocation_notice', description: `Revocation notice ${serveLabel} — no effective date on record`, date: null, rescindDate: null, stillActive: false, eventDate: null });
+      }
+      for (const m of (motusRows ?? [])) {
+        const d = m.effective_date ?? null;
+        selfEnforcement.push({ type: 'suspension', description: m.order_type_desc, date: d, rescindDate: null, stillActive: true, eventDate: d });
+      }
+      for (const n of (motusNoticeRows ?? [])) {
+        const serveLabel = n.serve_date ? `served ${n.serve_date}` : '(serve date unknown)';
+        selfEnforcement.push({ type: 'suspension_notice', description: `Suspension notice ${serveLabel} — no effective date on record`, date: null, rescindDate: null, stillActive: false, eventDate: null });
+      }
+      if (lapsedRow) {
+        selfEnforcement.push({ type: 'lapsed_bipd', description: 'Lapsed BIPD insurance, no replacement on file', date: lapsedRow.effective_date ?? null, rescindDate: null, stillActive: true, eventDate: lapsedRow.effective_date ?? null });
+      }
+
+      if (selfEnforcement.length) snap.selfEnforcement = selfEnforcement;
+    } catch (e) {
+      console.warn(`[MONITOR] Self-enforcement fetch failed for DOT ${dot}: ${e.message}`);
     }
-    snap.smsIsEstimated         = true;
-    snap.smsInformationalBasics = sms.smsInformationalBasics ?? [];
+  }
+
+  // SAFER HTML OOS rates — same source as lookup to avoid rounding differences.
+  // QCMobile returns raw floats (7.142857...) while SAFER shows pre-rounded "7.1%".
+  // Lookup prefers SAFER; monitoring must too for parity.
+  if (!sw) {
+    try {
+      const saferUrl = `https://safer.fmcsa.dot.gov/query.asp?searchtype=ANY&query_type=queryCarrierSnapshot&query_param=USDOT&query_string=${dot}`;
+      const saferRes = await fetch(saferUrl, { signal: AbortSignal.timeout(10_000) });
+      if (saferRes.ok) {
+        const html = await saferRes.text();
+        const saferInsp = parseSaferInspections(html);
+        if (saferInsp) {
+          if (saferInsp.vehicleOosPct != null) snap.truckOosPct  = parseFloat(saferInsp.vehicleOosPct).toFixed(2);
+          if (saferInsp.driverOosPct  != null) snap.driverOosPct = parseFloat(saferInsp.driverOosPct).toFixed(2);
+          if (saferInsp.vehicleInsp   != null) snap.inspections24mo = String(saferInsp.vehicleInsp);
+        }
+      }
+    } catch (e) {
+      // Non-fatal — fall back to QCMobile OOS rates (slight rounding diff possible)
+      console.warn(`[MONITOR] SAFER HTML fetch failed for DOT ${dot}: ${e.message}`);
+    }
   }
 
   return snap;

@@ -1056,16 +1056,27 @@ export default async function goldenTests() {
     const smsEstRow = SMS_ESTIMATES.get(dot);
     const sms = (smsEstRow && SMS_META) ? buildSmsOverlay(smsEstRow, SMS_META.dataset_as_of) : null;
 
-    // Mock supabase: auth cache + DLS + SMS tables
+    // Build enforcement data from DB fixtures (same as chameleon.js getBadReasons)
+    const dotNum = parseInt(dot, 10);
+    const enfOosRows     = (ENFORCEMENT.oos_orders ?? []).filter(o => o.dot_number === dotNum);
+    const enfRevRows     = (ENFORCEMENT.safer_revocations ?? []).filter(r => r.dot_number === dotNum);
+    const enfNoticeRows  = (ENFORCEMENT.safer_revocation_notices ?? []).filter(n => n.dot_number === dotNum);
+    const enfMotusRows   = (ENFORCEMENT.motus_suspensions ?? []).filter(m => m.dot_number === dotNum);
+    const enfMotusNotice = (ENFORCEMENT.motus_suspension_notices ?? []).filter(n => n.dot_number === dotNum);
+    const enfLapsed      = INSUR_CANCELLATIONS.find(c => c.dot_number === dotNum && c.status === 'lapsed') || null;
+
+    // Mock supabase: auth cache + DLS + SMS + enforcement tables
     const mockSupabase = {
       from(table) {
+        let eqFilters = {};
         const chain = {
           select()  { return chain; },
-          eq()      { return chain; },
+          eq(col, val) { eqFilters[col] = val; return chain; },
+          limit()   { return chain; },
           maybeSingle() {
             if (table === 'fmcsa_authority_cache') {
               if (earliestGrant) {
-                return Promise.resolve({ data: { dot_number: parseInt(dot), earliest_grant_date: earliestGrant, cached_at: capturedAt } });
+                return Promise.resolve({ data: { dot_number: dotNum, earliest_grant_date: earliestGrant, cached_at: capturedAt } });
               }
               return Promise.resolve({ data: null });
             }
@@ -1078,16 +1089,48 @@ export default async function goldenTests() {
             if (table === 'sms_basic_estimates') {
               return Promise.resolve({ data: smsEstRow || null });
             }
+            if (table === 'insurance_cancellations') {
+              return Promise.resolve({ data: enfLapsed });
+            }
             return Promise.resolve({ data: null });
+          },
+          then(resolve, reject) {
+            // Enforcement tables return arrays via implicit await (no .maybeSingle)
+            if (table === 'oos_orders')               return Promise.resolve({ data: enfOosRows }).then(resolve, reject);
+            if (table === 'safer_revocations')        return Promise.resolve({ data: enfRevRows }).then(resolve, reject);
+            if (table === 'safer_revocation_notices')  return Promise.resolve({ data: enfNoticeRows }).then(resolve, reject);
+            if (table === 'motus_suspensions')         return Promise.resolve({ data: enfMotusRows }).then(resolve, reject);
+            if (table === 'motus_suspension_notices')   return Promise.resolve({ data: enfMotusNotice }).then(resolve, reject);
+            if (table === 'insurance_cancellations')   return Promise.resolve({ data: enfLapsed ? [enfLapsed] : [] }).then(resolve, reject);
+            return Promise.resolve({ data: [] }).then(resolve, reject);
           },
         };
         return chain;
       },
     };
 
+    // Mock fetch for SAFER HTML (monitoring now fetches it for OOS parity)
+    const origFetch = globalThis.fetch;
+    const saferHtml = loadFixture(dot, 'safer.html');
+    globalThis.fetch = async function monitorMockFetch(url) {
+      const u = typeof url === 'string' ? url : url.toString();
+      if (u.includes('safer.fmcsa.dot.gov')) {
+        if (!saferHtml || (typeof saferHtml === 'object' && saferHtml._error)) {
+          return { ok: false, status: 503, text: async () => '', json: async () => ({}) };
+        }
+        return { ok: true, status: 200, text: async () => saferHtml, json: async () => ({}) };
+      }
+      return origFetch(url);
+    };
+
     freezeDate(capturedAt);
     try {
-      const carrierData = await buildCarrierSnapshot(dot, fmcsaSnap, null, {}, mockSupabase, sms);
+      // Build pending cancellation info (same as monitor.js fetchPendingCancellation)
+      const cancelRow = INSUR_CANCELLATIONS.find(c => c.dot_number === dotNum);
+      const pending = cancelRow
+        ? { pending: cancelRow.status !== 'lapsed', lapsed: cancelRow.status === 'lapsed', cancellationDate: cancelRow.effective_date || '' }
+        : { pending: false, lapsed: false, cancellationDate: '' };
+      const carrierData = await buildCarrierSnapshot(dot, fmcsaSnap, null, pending, mockSupabase, sms);
       const result = runVettingRules(carrierData, CFG);
       return {
         verdict: result.verdict,
@@ -1098,23 +1141,22 @@ export default async function goldenTests() {
       };
     } finally {
       unfreezeDate();
+      globalThis.fetch = origFetch;
     }
   }
 
-  // Reasons the monitoring path legitimately cannot produce — these are from
-  // data sources that only exist during initial vetting (not monitoring rechecks).
-  // Any monitoring reason NOT in this set that differs from lookup = real bug.
+  // Reasons the monitoring path legitimately cannot produce — only identity
+  // checks require dispatcher input that isn't available during monitoring.
+  // Everything else (self-enforcement, drug/alcohol via SMS, OOS rates) is now parity.
+  // Drug/alcohol "not answered" is a gap ONLY for carriers not in the SMS dataset
+  // (SMS fills the answer for covered carriers; uncovered ones have no data source).
   const MONITORING_KNOWN_GAPS = [
-    /no phone number found/i,          // identity check (requires dispatcher input)
+    /no phone number found/i,             // identity check (requires dispatcher input)
     /phone.*mismatch|contact.*mismatch/i, // identity check
-    /free.*email|personal.*email/i,     // identity check
-    /drug.*alcohol.*not answered/i,     // human input (drugAlcoholViolation question)
-    /drug.*alcohol.*required field/i,   // human input
-    /suspension notice served/i,        // chameleon self-enforcement DB
-    /insurance cancelled/i,             // chameleon self-enforcement DB (lapsed BIPD)
-    /active federal Out-of-Service/i,   // chameleon self-enforcement (OOS orders DB)
-    /census unreachable/i,              // chameleon identity check
-    /Pending insurance cancellation/i,  // insurance cancellation DB (fetched separately in lookup, but monitoring uses its own path)
+    /free.*email|personal.*email/i,       // identity check
+    /census unreachable/i,                // identity check (chameleon census)
+    /drug.*alcohol.*not answered/i,       // human input, only gap for carriers not in SMS dataset
+    /drug.*alcohol.*required field/i,     // human input, same as above
   ];
 
   function isKnownMonitoringGap(reason) {
