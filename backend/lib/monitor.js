@@ -13,6 +13,7 @@ import { decrypt }         from './encryption.js';
 import { runVettingRules } from './rules_engine.js';
 import { fetchInsuranceHistory } from '../routes/insurance.js';
 import { fetchSocrataGrantDate } from '../routes/fmcsa.js';
+import { buildSmsOverlay }      from './sms.js';
 import { SOCRATA_BASE, socrataFetch } from './socrata.js';
 
 const FMCSA_BASE = 'https://mobile.fmcsa.dot.gov/qc/services';
@@ -174,6 +175,7 @@ async function fetchFMCSASnapshot(dot, webKey) {
     safetyRating:         normalizeFMCSARating(c.safetyRating),
     powerUnits:           c.totalPowerUnits != null ? String(c.totalPowerUnits) : '',
     inspections24mo:      c.vehicleInsp    != null ? String(c.vehicleInsp)      : '',
+    driverInspections24mo: c.driverInsp   != null ? String(c.driverInsp)       : '',
     truckOosPct:          c.vehicleOosRate != null ? parseFloat(c.vehicleOosRate).toFixed(2) : '',
     driverOosPct:         c.driverOosRate  != null ? parseFloat(c.driverOosRate).toFixed(2)  : '',
     nationalAvgTruckOos:  c.vehicleOosRateNationalAverage != null ? String(c.vehicleOosRateNationalAverage) : '',
@@ -312,7 +314,7 @@ async function fetchPendingCancellation(dot, supabase) {
 
 // ── Merge FMCSA + SW snapshots into a runVettingRules-compatible object ────────
 
-export async function buildCarrierSnapshot(dot, fmcsa, sw, pending = {}, supabase = null) {
+export async function buildCarrierSnapshot(dot, fmcsa, sw, pending = {}, supabase = null, sms = null) {
   // Fetch authority grant date from cache (same source as initial vetting).
   // Uses fetchSocrataGrantDate which checks fmcsa_authority_cache → DLS → live Socrata.
   let grantDate = '';
@@ -331,6 +333,7 @@ export async function buildCarrierSnapshot(dot, fmcsa, sw, pending = {}, supabas
     safetyRating:              fmcsa.safetyRating,
     powerUnits:                fmcsa.powerUnits,
     inspections24mo:           fmcsa.inspections24mo,
+    driverInspections24mo:     fmcsa.driverInspections24mo ?? '',
     truckOosPct:               fmcsa.truckOosPct,
     driverOosPct:              fmcsa.driverOosPct,
     nationalAvgTruckOos:       fmcsa.nationalAvgTruckOos,
@@ -389,6 +392,35 @@ export async function buildCarrierSnapshot(dot, fmcsa, sw, pending = {}, supabas
     if (sw.pendingInsuranceCancellation) snap.pendingInsuranceCancellation = sw.pendingInsuranceCancellation;
     if (sw.insuranceCancellationDate)    snap.insuranceCancellationDate    = sw.insuranceCancellationDate;
     if (sw.insuranceDataAsOf)            snap.insuranceDataAsOf            = sw.insuranceDataAsOf;
+  }
+
+  // SMS BASIC overlay — same logic as lookup_merge for no-SW tenants.
+  // Fills estimated percentiles so monitoring has the same BASIC data as initial vetting.
+  if (sms?.smsIsEstimated && !sw) {
+    const pcts = sms.smsEstimatedBasics ?? {};
+    const SMS_BASIC_MAP = {
+      unsafeDriving:      'unsafeDrivingBasic',
+      hos:                'hosBasic',
+      vehicleMaintenance: 'vehicleMaintenanceBasic',
+      driverFitness:      'driverFitnessBasic',
+    };
+    for (const [smsKey, formField] of Object.entries(SMS_BASIC_MAP)) {
+      const pct = pcts[smsKey];
+      if (pct != null && !snap[formField]) snap[formField] = String(pct);
+    }
+    // Drug/alcohol from SMS (same logic as lookup_merge)
+    if (snap.drugAlcoholViolation == null) {
+      const violCount = sms.smsContrSubstInspWViol;
+      if (violCount != null && violCount > 0) {
+        snap.drugAlcoholViolation = true;
+      } else if (sms.smsContrSubstAc === true) {
+        snap.drugAlcoholViolation = true;
+      } else if (violCount != null && violCount === 0 && sms.smsContrSubstAc === false) {
+        snap.drugAlcoholViolation = false;
+      }
+    }
+    snap.smsIsEstimated         = true;
+    snap.smsInformationalBasics = sms.smsInformationalBasics ?? [];
   }
 
   return snap;
@@ -454,11 +486,12 @@ const ESCALATIONS = {
 
 // Data-gap reasons represent missing data, not real carrier status changes.
 // They must NEVER fire a "Carrier Status Change" alert.
+// no_basic_data and low_volume are NOT here — monitoring now has SMS BASICs
+// and driverInspections24mo, so those reasons only fire when the lookup path
+// would also produce them.
 const DATA_GAP_CATEGORIES = new Set([
-  'data_gap',        // "could not be verified", "not reviewed", "FMCSA did not respond", etc.
-  'no_basic_data',   // "no BASIC percentile scores" (monitoring has no SMS/SW BASICs)
-  'low_volume',      // "Only N vehicle inspections" — data gap, not a carrier change
-  'no_inspection_count', // "Inspection count not provided"
+  'data_gap',            // "could not be verified", "not reviewed", "FMCSA did not respond", etc.
+  'no_inspection_count', // "Inspection count not provided" — not available from QCMobile
 ]);
 
 /**
@@ -551,6 +584,21 @@ async function sendAlertEmail(load, issues, alertType, settings, tenantEmail) {
   transport.close();
 }
 
+// ── SMS BASIC estimates helper ────────────────────────────────────────────────
+// Fetches SMS overlay for a DOT — same data the lookup path uses.
+async function fetchSmsOverlay(dot, supabase) {
+  try {
+    const [{ data: meta }, { data: est }] = await Promise.all([
+      supabase.from('sms_dataset_meta').select('dataset_as_of').eq('id', 'current').maybeSingle(),
+      supabase.from('sms_basic_estimates').select('*').eq('dot_number', dot).maybeSingle(),
+    ]);
+    if (est && meta?.dataset_as_of) return buildSmsOverlay(est, meta.dataset_as_of);
+  } catch (e) {
+    console.warn(`[MONITOR] SMS fetch failed for DOT ${dot}: ${e.message}`);
+  }
+  return null;
+}
+
 // ── Core check (monitored loads) ──────────────────────────────────────────────
 
 async function checkSingleLoad(load, settings, tenantEmail, supabase, webKey, swKeys) {
@@ -589,8 +637,11 @@ async function checkSingleLoad(load, settings, tenantEmail, supabase, webKey, sw
       console.warn(`[MONITOR] SaferWatch unavailable for DOT ${load.dot_number}: ${swErr.message}`);
     }
 
-    const pending     = await fetchPendingCancellation(load.dot_number, supabase);
-    const carrierData = await buildCarrierSnapshot(load.dot_number, fmcsaSnap, swSnap, pending, supabase);
+    const [pending, sms] = await Promise.all([
+      fetchPendingCancellation(load.dot_number, supabase),
+      swSnap ? Promise.resolve(null) : fetchSmsOverlay(load.dot_number, supabase),
+    ]);
+    const carrierData = await buildCarrierSnapshot(load.dot_number, fmcsaSnap, swSnap, pending, supabase, sms);
     const result      = runVettingRules(carrierData, settings);
 
     if (result.tier !== 'GREEN') {
@@ -890,8 +941,11 @@ async function checkWatchedCarrier(carrier, settings, tenantEmail, supabase, web
     console.warn(`[MONITOR:WATCH] SaferWatch unavailable for DOT ${carrier.dot_number}: ${swErr.message}`);
   }
 
-  const pending     = await fetchPendingCancellation(carrier.dot_number, supabase);
-  const carrierData = await buildCarrierSnapshot(carrier.dot_number, fmcsaSnap, swSnap, pending, supabase);
+  const [pending, sms] = await Promise.all([
+    fetchPendingCancellation(carrier.dot_number, supabase),
+    swSnap ? Promise.resolve(null) : fetchSmsOverlay(carrier.dot_number, supabase),
+  ]);
+  const carrierData = await buildCarrierSnapshot(carrier.dot_number, fmcsaSnap, swSnap, pending, supabase, sms);
   const result      = runVettingRules(carrierData, settings);
 
   baseUpdate.last_truck_oos_pct    = carrierData.truckOosPct  ? parseFloat(carrierData.truckOosPct)  : null;

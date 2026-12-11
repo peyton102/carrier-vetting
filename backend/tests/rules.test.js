@@ -4036,15 +4036,14 @@ export async function runAll() {
     assert(/Unsafe Driving/i.test(alertable[0]), `expected Unsafe Driving alert, got: ${alertable[0]}`);
   }));
 
-  results.push(await t('monitoring: no booking reasons → real reasons alert, data-gap filtered', async () => {
+  results.push(await t('monitoring: no booking reasons → all current reasons alert', async () => {
     const currentReasons = [
       'Auto liability insurance expired',
       'Only 0 vehicle inspections in 24 months (minimum 3 required for reliable percentile evaluation) — route to supervisor for manual review',
     ];
     const alertable = filterAlertableReasons(currentReasons, []);
-    // Data-gap (low_volume) stripped, real reason (insurance expired) alerts
-    assert(alertable.length === 1, `expected 1 alertable (data-gap filtered), got ${alertable.length}: ${JSON.stringify(alertable)}`);
-    assert(/expired/i.test(alertable[0]), `expected insurance expired, got: ${alertable[0]}`);
+    // Both are real reasons (low_volume is not data-gap — monitoring now has inspection data)
+    assert(alertable.length === 2, `expected 2 alertable, got ${alertable.length}: ${JSON.stringify(alertable)}`);
   }));
 
   results.push(await t('monitoring: escalation from booking (insurance expiry → expired) still alerts', async () => {
@@ -4176,14 +4175,22 @@ export async function runAll() {
     const dataGapReasons = [
       'Authority age could not be verified: no grant date in FMCSA records. Confirm authority age before booking.',
       'Authority age could not be verified: FMCSA did not respond. Re-run vetting or confirm authority age before booking.',
-      'Only 0 vehicle inspections in 24 months (minimum 3 required for reliable percentile evaluation) — route to supervisor for manual review',
-      'Inspection volume sufficient but no BASIC percentile scores entered — route to manual review',
       'Inspection count not provided — route to manual review',
       'Cannot verify identity: no phone number found on FMCSA record for this DOT — confirm carrier identity manually before booking',
     ];
     const alertable = filterAlertableReasons(dataGapReasons, []);
     assert(alertable.length === 0,
       `data-gap reasons should all be filtered: ${JSON.stringify(alertable)}`);
+  }));
+
+  // low_volume and no_basic_data are NOT data-gap — monitoring now has SMS + inspection data
+  results.push(await t('monitoring: low_volume and no_basic_data are real alertable reasons', async () => {
+    const reasons = [
+      'Only 0 vehicle inspections in 24 months (minimum 3 required for reliable percentile evaluation) — route to supervisor for manual review',
+      'Inspection volume sufficient but no BASIC percentile scores entered — route to manual review',
+    ];
+    const alertable = filterAlertableReasons(reasons, []);
+    assert(alertable.length === 2, `expected 2 alertable, got ${alertable.length}: ${JSON.stringify(alertable)}`);
   }));
 
   return results;

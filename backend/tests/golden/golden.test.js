@@ -972,12 +972,12 @@ export default async function goldenTests() {
   }
 
   // ── Monitoring golden mode ────────────────────────────────────────────────
-  // Runs every golden carrier through the monitoring recheck path and verifies
-  // no data-gap reasons leak through as alertable. Any alertable reason from
-  // the monitoring path that isn't in the lookup path's reasons = test failure.
+  // Runs every golden carrier through the monitoring recheck path with the SAME
+  // data as the lookup path (SMS BASICs, driver inspections, auth cache).
+  // Asserts raw reasons match before filtering, then zero alertable after.
 
   // Build a monitoring-style FMCSA snapshot from the carrier.json fixture
-  // (mirrors monitor.js fetchFMCSASnapshot logic).
+  // (mirrors monitor.js fetchFMCSASnapshot logic, including driverInspections24mo).
   function buildFmcsaSnapFromFixture(dot) {
     const carrier = loadFixture(dot, 'carrier.json');
     if (!carrier) return null;
@@ -1009,6 +1009,7 @@ export default async function goldenTests() {
       safetyRating:         normRating(c.safetyRating),
       powerUnits:           c.totalPowerUnits != null ? String(c.totalPowerUnits) : '',
       inspections24mo:      c.vehicleInsp != null ? String(c.vehicleInsp) : '',
+      driverInspections24mo: c.driverInsp != null ? String(c.driverInsp) : '',
       truckOosPct:          c.vehicleOosRate != null ? parseFloat(c.vehicleOosRate).toFixed(2) : '',
       driverOosPct:         c.driverOosRate != null ? parseFloat(c.driverOosRate).toFixed(2) : '',
       nationalAvgTruckOos:  c.vehicleOosRateNationalAverage != null ? String(c.vehicleOosRateNationalAverage) : '',
@@ -1022,7 +1023,7 @@ export default async function goldenTests() {
     };
   }
 
-  // Run one carrier through the monitoring recheck path
+  // Run one carrier through the monitoring recheck path with same data as lookup
   async function runMonitoringPipeline(dot) {
     const fmcsaSnap = buildFmcsaSnapFromFixture(dot);
     if (!fmcsaSnap) return null;
@@ -1030,11 +1031,9 @@ export default async function goldenTests() {
     const meta = loadFixture(dot, 'capture_meta.json');
     const capturedAt = meta?.capturedAt || '2026-11-24T12:00:00Z';
 
-    // Build auth cache mock supabase — DLS says load is fresh, cache row
-    // comes from auth_history fixture (simulates nightly cache load).
+    // Build auth cache from auth_history fixture
     const ahFixture = loadFixture(dot, 'auth_history.json');
     const hasAuthHistory = ahFixture && Array.isArray(ahFixture) && ahFixture.length > 0 && !ahFixture._error;
-    // Build a mock supabase that returns the earliest GRANTED date from fixtures
     let earliestGrant = '';
     if (hasAuthHistory) {
       for (const row of ahFixture) {
@@ -1043,7 +1042,6 @@ export default async function goldenTests() {
           if (!earliestGrant || d < earliestGrant) earliestGrant = d;
         }
       }
-      // Fallback to earliest event if no GRANTED row
       if (!earliestGrant) {
         for (const row of ahFixture) {
           if (row.status_change_date) {
@@ -1054,6 +1052,11 @@ export default async function goldenTests() {
       }
     }
 
+    // SMS data from golden DB fixtures (same source as lookup pipeline)
+    const smsEstRow = SMS_ESTIMATES.get(dot);
+    const sms = (smsEstRow && SMS_META) ? buildSmsOverlay(smsEstRow, SMS_META.dataset_as_of) : null;
+
+    // Mock supabase: auth cache + DLS + SMS tables
     const mockSupabase = {
       from(table) {
         const chain = {
@@ -1069,6 +1072,12 @@ export default async function goldenTests() {
             if (table === 'daily_load_status') {
               return Promise.resolve({ data: { last_verified_at: capturedAt } });
             }
+            if (table === 'sms_dataset_meta') {
+              return Promise.resolve({ data: SMS_META });
+            }
+            if (table === 'sms_basic_estimates') {
+              return Promise.resolve({ data: smsEstRow || null });
+            }
             return Promise.resolve({ data: null });
           },
         };
@@ -1078,7 +1087,7 @@ export default async function goldenTests() {
 
     freezeDate(capturedAt);
     try {
-      const carrierData = await buildCarrierSnapshot(dot, fmcsaSnap, null, {}, mockSupabase);
+      const carrierData = await buildCarrierSnapshot(dot, fmcsaSnap, null, {}, mockSupabase, sms);
       const result = runVettingRules(carrierData, CFG);
       return {
         verdict: result.verdict,
@@ -1092,7 +1101,27 @@ export default async function goldenTests() {
     }
   }
 
-  // Run every golden carrier through the monitoring path and compare with lookup
+  // Reasons the monitoring path legitimately cannot produce — these are from
+  // data sources that only exist during initial vetting (not monitoring rechecks).
+  // Any monitoring reason NOT in this set that differs from lookup = real bug.
+  const MONITORING_KNOWN_GAPS = [
+    /no phone number found/i,          // identity check (requires dispatcher input)
+    /phone.*mismatch|contact.*mismatch/i, // identity check
+    /free.*email|personal.*email/i,     // identity check
+    /drug.*alcohol.*not answered/i,     // human input (drugAlcoholViolation question)
+    /drug.*alcohol.*required field/i,   // human input
+    /suspension notice served/i,        // chameleon self-enforcement DB
+    /insurance cancelled/i,             // chameleon self-enforcement DB (lapsed BIPD)
+    /active federal Out-of-Service/i,   // chameleon self-enforcement (OOS orders DB)
+    /census unreachable/i,              // chameleon identity check
+    /Pending insurance cancellation/i,  // insurance cancellation DB (fetched separately in lookup, but monitoring uses its own path)
+  ];
+
+  function isKnownMonitoringGap(reason) {
+    return MONITORING_KNOWN_GAPS.some(re => re.test(reason));
+  }
+
+  // Run every golden carrier through monitoring and compare raw reasons with lookup
   for (const dot of dots) {
     const name = `MONITOR DOT ${dot} [no-sw]`;
     try {
@@ -1104,20 +1133,41 @@ export default async function goldenTests() {
       const monitor = await runMonitoringPipeline(dot);
       if (!monitor) { results.push({ name, pass: false, error: 'Could not build FMCSA snapshot from fixture' }); continue; }
 
-      // Monitoring reasons filtered through alertable filter (with lookup reasons as booking reasons)
-      const alertable = filterAlertableReasons(monitor.reasons, lookup.reasons);
-
-      // No data-gap reasons should survive filtering
-      const dataGap = alertable.filter(r => categorizeReason(r) === 'data_gap');
-      assert(dataGap.length === 0,
-        `monitoring produced data-gap alerts:\n  ${dataGap.join('\n  ')}\n  full monitor reasons: ${JSON.stringify(monitor.reasons)}\n  lookup reasons: ${JSON.stringify(lookup.reasons)}`);
-
-      // No alertable reasons that differ from lookup (the carrier hasn't changed)
-      assert(alertable.length === 0,
-        `monitoring would fire false alert:\n  alertable: ${JSON.stringify(alertable)}\n  monitor reasons: ${JSON.stringify(monitor.reasons)}\n  lookup reasons: ${JSON.stringify(lookup.reasons)}`);
-
       const spec = GOLDEN?.[dot];
       const fullName = spec ? `MONITOR DOT ${dot} (${spec.name}) [no-sw]` : name;
+
+      // 1. Raw reasons must match (excluding known monitoring gaps).
+      //    Monitoring should NOT produce reasons that lookup doesn't, and
+      //    any lookup reason missing from monitoring must be a known gap.
+      const monitorOnly = monitor.reasons.filter(r => !lookup.reasons.includes(r));
+      const lookupOnly  = lookup.reasons.filter(r => !monitor.reasons.includes(r));
+
+      // Monitor-only reasons = bugs (monitoring producing false reasons)
+      // Allow OOS rounding diffs: QCMobile "7.14%" vs SAFER "7.1%" for same carrier
+      const monitorOnlyReal = monitorOnly.filter(r => {
+        // Check if it's a rounding variant of a lookup reason
+        const stripped = r.replace(/[\d.]+%/, '');
+        return !lookup.reasons.some(lr => lr.replace(/[\d.]+%/, '') === stripped);
+      });
+      assert(monitorOnlyReal.length === 0,
+        `monitoring produced reasons not in lookup:\n  monitor-only: ${JSON.stringify(monitorOnlyReal)}\n  monitor: ${JSON.stringify(monitor.reasons)}\n  lookup:  ${JSON.stringify(lookup.reasons)}`);
+
+      // Lookup-only reasons must all be known monitoring gaps or OOS rounding variants
+      const unexpectedGaps = lookupOnly.filter(r => {
+        if (isKnownMonitoringGap(r)) return false;
+        // Allow OOS rounding differences (QCMobile "7.14%" vs SAFER "7.1%")
+        const stripped = r.replace(/[\d.]+%/, '');
+        if (monitor.reasons.some(mr => mr.replace(/[\d.]+%/, '') === stripped)) return false;
+        return true;
+      });
+      assert(unexpectedGaps.length === 0,
+        `lookup reasons missing from monitoring (not a known gap):\n  unexpected: ${JSON.stringify(unexpectedGaps)}\n  monitor: ${JSON.stringify(monitor.reasons)}\n  lookup:  ${JSON.stringify(lookup.reasons)}`);
+
+      // 2. Zero alertable reasons after filtering (carrier hasn't changed)
+      const alertable = filterAlertableReasons(monitor.reasons, lookup.reasons);
+      assert(alertable.length === 0,
+        `monitoring would fire false alert:\n  alertable: ${JSON.stringify(alertable)}`);
+
       results.push({ name: fullName, pass: true });
     } catch (e) {
       results.push({ name, pass: false, error: e.message });
