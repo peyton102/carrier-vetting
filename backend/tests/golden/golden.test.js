@@ -1073,6 +1073,7 @@ export default async function goldenTests() {
           select()  { return chain; },
           eq(col, val) { eqFilters[col] = val; return chain; },
           limit()   { return chain; },
+          upsert()  { return Promise.resolve({ data: null, error: null }); },
           maybeSingle() {
             if (table === 'fmcsa_authority_cache') {
               if (earliestGrant) {

@@ -14,7 +14,7 @@ import { runVettingRules } from './rules_engine.js';
 import { fetchInsuranceHistory } from '../routes/insurance.js';
 import { fetchSocrataGrantDate } from '../routes/fmcsa.js';
 import { buildSmsOverlay, applySmsToSnapshot } from './sms.js';
-import { parseSaferInspections } from '../routes/fmcsa.js';
+import { fetchSaferCached } from './safer_cache.js';
 import { SOCRATA_BASE, socrataFetch } from './socrata.js';
 
 const FMCSA_BASE = 'https://mobile.fmcsa.dot.gov/qc/services';
@@ -316,7 +316,7 @@ async function fetchPendingCancellation(dot, supabase) {
 
 // ── Merge FMCSA + SW snapshots into a runVettingRules-compatible object ────────
 
-export async function buildCarrierSnapshot(dot, fmcsa, sw, pending = {}, supabase = null, sms = null) {
+export async function buildCarrierSnapshot(dot, fmcsa, sw, pending = {}, supabase = null, sms = null, saferOpts = {}) {
   // Fetch authority grant date from cache (same source as initial vetting).
   // Uses fetchSocrataGrantDate which checks fmcsa_authority_cache → DLS → live Socrata.
   let grantDate = '';
@@ -468,22 +468,22 @@ export async function buildCarrierSnapshot(dot, fmcsa, sw, pending = {}, supabas
   // SAFER HTML OOS rates — same source as lookup to avoid rounding differences.
   // QCMobile returns raw floats (7.142857...) while SAFER shows pre-rounded "7.1%".
   // Lookup prefers SAFER; monitoring must too for parity.
+  // Uses shared safer_cache: per-run Map (dedup across loads) + DB (24h TTL).
   if (!sw) {
     try {
-      const saferUrl = `https://safer.fmcsa.dot.gov/query.asp?searchtype=ANY&query_type=queryCarrierSnapshot&query_param=USDOT&query_string=${dot}`;
-      const saferRes = await fetch(saferUrl, { signal: AbortSignal.timeout(10_000) });
-      if (saferRes.ok) {
-        const html = await saferRes.text();
-        const saferInsp = parseSaferInspections(html);
-        if (saferInsp) {
-          if (saferInsp.vehicleOosPct != null) snap.truckOosPct  = parseFloat(saferInsp.vehicleOosPct).toFixed(2);
-          if (saferInsp.driverOosPct  != null) snap.driverOosPct = parseFloat(saferInsp.driverOosPct).toFixed(2);
-          if (saferInsp.vehicleInsp   != null) snap.inspections24mo = String(saferInsp.vehicleInsp);
-        }
+      const saferInsp = await fetchSaferCached(dot, {
+        supabase,
+        runCache: saferOpts.runCache,
+        stats:    saferOpts.stats,
+        now:      saferOpts.now,
+      });
+      if (saferInsp) {
+        if (saferInsp.vehicleOosPct != null) snap.truckOosPct  = parseFloat(saferInsp.vehicleOosPct).toFixed(2);
+        if (saferInsp.driverOosPct  != null) snap.driverOosPct = parseFloat(saferInsp.driverOosPct).toFixed(2);
+        if (saferInsp.vehicleInsp   != null) snap.inspections24mo = String(saferInsp.vehicleInsp);
       }
     } catch (e) {
-      // Non-fatal — fall back to QCMobile OOS rates (slight rounding diff possible)
-      console.warn(`[MONITOR] SAFER HTML fetch failed for DOT ${dot}: ${e.message}`);
+      console.warn(`[MONITOR] SAFER cache fetch failed for DOT ${dot}: ${e.message}`);
     }
   }
 
@@ -665,7 +665,7 @@ async function fetchSmsOverlay(dot, supabase) {
 
 // ── Core check (monitored loads) ──────────────────────────────────────────────
 
-async function checkSingleLoad(load, settings, tenantEmail, supabase, webKey, swKeys) {
+async function checkSingleLoad(load, settings, tenantEmail, supabase, webKey, swKeys, saferOpts = {}) {
   let issues    = [];
   let alertType = null;
   let newStatus = 'ok';
@@ -705,7 +705,7 @@ async function checkSingleLoad(load, settings, tenantEmail, supabase, webKey, sw
       fetchPendingCancellation(load.dot_number, supabase),
       swSnap ? Promise.resolve(null) : fetchSmsOverlay(load.dot_number, supabase),
     ]);
-    const carrierData = await buildCarrierSnapshot(load.dot_number, fmcsaSnap, swSnap, pending, supabase, sms);
+    const carrierData = await buildCarrierSnapshot(load.dot_number, fmcsaSnap, swSnap, pending, supabase, sms, saferOpts);
     const result      = runVettingRules(carrierData, settings);
 
     if (result.tier !== 'GREEN') {
@@ -789,6 +789,11 @@ export async function runMonitoringCheck(supabase, tenantId = null) {
 
   console.log(`[MONITOR] Checking ${loads.length} active load(s)…`);
 
+  // Per-run SAFER cache: deduplicates across all loads/tenants within this run.
+  const saferRunCache = new Map();
+  const saferStats = { cacheHits: 0, liveFetches: 0 };
+  const saferOpts  = { runCache: saferRunCache, stats: saferStats };
+
   // Group loads by tenant to fetch credentials + settings once per tenant
   const byTenant = {};
   for (const load of loads) {
@@ -830,9 +835,13 @@ export async function runMonitoringCheck(supabase, tenantId = null) {
     }
 
     for (const load of tenantLoads) {
-      await checkSingleLoad(load, settings, tenantEmail, supabase, webKey, swKeys);
+      await checkSingleLoad(load, settings, tenantEmail, supabase, webKey, swKeys, saferOpts);
     }
   }
+
+  // End-of-run SAFER stats
+  const uniqueDots = saferRunCache.size;
+  console.log(`[MONITOR] SAFER stats: ${uniqueDots} unique DOT(s), ${saferStats.cacheHits} cache hit(s), ${saferStats.liveFetches} live fetch(es)`);
 }
 
 // ── Watched-carrier inspection polling ───────────────────────────────────────
@@ -934,7 +943,7 @@ async function sendBlockAlertEmail(carrier, newOosInspections, issues, settings,
   transport.close();
 }
 
-async function checkWatchedCarrier(carrier, settings, tenantEmail, supabase, webKey, swKeys) {
+async function checkWatchedCarrier(carrier, settings, tenantEmail, supabase, webKey, swKeys, saferOpts = {}) {
   console.log(`[MONITOR:WATCH] Checking DOT ${carrier.dot_number} (${carrier.carrier_name || '?'}) [${carrier.tenant_id}]`);
 
   let inspections;
@@ -1009,7 +1018,7 @@ async function checkWatchedCarrier(carrier, settings, tenantEmail, supabase, web
     fetchPendingCancellation(carrier.dot_number, supabase),
     swSnap ? Promise.resolve(null) : fetchSmsOverlay(carrier.dot_number, supabase),
   ]);
-  const carrierData = await buildCarrierSnapshot(carrier.dot_number, fmcsaSnap, swSnap, pending, supabase, sms);
+  const carrierData = await buildCarrierSnapshot(carrier.dot_number, fmcsaSnap, swSnap, pending, supabase, sms, saferOpts);
   const result      = runVettingRules(carrierData, settings);
 
   baseUpdate.last_truck_oos_pct    = carrierData.truckOosPct  ? parseFloat(carrierData.truckOosPct)  : null;
@@ -1092,6 +1101,10 @@ export async function runWatchedCarriersCheck(supabase, tenantId = null) {
 
   console.log(`[MONITOR:WATCH] Checking ${carriers.length} watched carrier(s)…`);
 
+  const saferRunCache = new Map();
+  const saferStats = { cacheHits: 0, liveFetches: 0 };
+  const saferOpts  = { runCache: saferRunCache, stats: saferStats };
+
   const byTenant = {};
   for (const c of carriers) {
     (byTenant[c.tenant_id] ??= []).push(c);
@@ -1133,12 +1146,14 @@ export async function runWatchedCarriersCheck(supabase, tenantId = null) {
 
     for (const carrier of tenantCarriers) {
       try {
-        await checkWatchedCarrier(carrier, settings, tenantEmail, supabase, webKey, swKeys);
+        await checkWatchedCarrier(carrier, settings, tenantEmail, supabase, webKey, swKeys, saferOpts);
       } catch (err) {
         console.error(`[MONITOR:WATCH] Unhandled error for DOT ${carrier.dot_number}: ${err.message}`);
       }
     }
   }
+
+  console.log(`[MONITOR:WATCH] SAFER stats: ${saferRunCache.size} unique DOT(s), ${saferStats.cacheHits} cache hit(s), ${saferStats.liveFetches} live fetch(es)`);
 }
 
 // ── Post-refresh insurance & authority monitoring ─────────────────────────────

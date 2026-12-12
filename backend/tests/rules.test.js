@@ -7,6 +7,7 @@ import { mergeResults, applyToSubmission, detectEdits, validateLookupRow, applyS
 import { refreshInsuranceCancellations, refreshOosOrders, refreshSaferRevocations, refreshMotusSuspensions, runPostRefreshChecks, withLoadTimeout, isDeliveryWithin8Hours, filterAlertableReasons, normalizeInsurerName, buildCarrierSnapshot } from '../lib/monitor.js';
 import { fmcsaMcLookup, parseSaferInspections, extractGrantDate, fetchSocrataGrantDate } from '../routes/fmcsa.js';
 import { fetchInsuranceHistory } from '../routes/insurance.js';
+import { fetchSaferCached } from '../lib/safer_cache.js';
 import { createHash } from 'crypto';
 
 const CFG = DEFAULT_SETTINGS;
@@ -4191,6 +4192,139 @@ export async function runAll() {
     ];
     const alertable = filterAlertableReasons(reasons, []);
     assert(alertable.length === 2, `expected 2 alertable, got ${alertable.length}: ${JSON.stringify(alertable)}`);
+  }));
+
+  // ── SAFER cache: same DOT on 3 loads → 1 live fetch (fetchSaferCached unit) ─
+  results.push(await t('safer-cache: same DOT on 3 loads uses run cache → 1 live fetch', async () => {
+    let fetchCount = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      fetchCount++;
+      return { ok: true, status: 200, text: async () => `
+        <TABLE summary="Inspections">
+          <TR><TH SCOPE="ROW">Inspections</TH><TD>12</TD><TD>8</TD></TR>
+          <TR><TH SCOPE="ROW">Out of Service</TH><TD>1</TD><TD>0</TD></TR>
+          <TR><TH SCOPE="ROW">Out of Service %</TH><TD>8.3</TD><TD>0.0</TD></TR>
+        </TABLE>` };
+    };
+    try {
+      const runCache = new Map();
+      const stats = { cacheHits: 0, liveFetches: 0 };
+
+      // 3 calls for the same DOT — only the first should fetch live
+      const r1 = await fetchSaferCached('9999999', { runCache, stats });
+      const r2 = await fetchSaferCached('9999999', { runCache, stats });
+      const r3 = await fetchSaferCached('9999999', { runCache, stats });
+
+      assert(fetchCount === 1, `expected 1 live fetch, got ${fetchCount}`);
+      assert(stats.liveFetches === 1, `stats.liveFetches: expected 1, got ${stats.liveFetches}`);
+      assert(stats.cacheHits === 2, `stats.cacheHits: expected 2, got ${stats.cacheHits}`);
+      assert(r1 != null && r1.vehicleOosPct === 8.3, `r1 should have vehicleOosPct 8.3, got ${r1?.vehicleOosPct}`);
+      assert(r2 === r1, 'r2 should be same reference as r1 (from run cache)');
+      assert(r3 === r1, 'r3 should be same reference as r1 (from run cache)');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }));
+
+  // ── SAFER cache: buildCarrierSnapshot 3× same DOT → 1 SAFER fetch ────────
+  results.push(await t('safer-cache: buildCarrierSnapshot 3× same DOT with shared runCache → 1 SAFER fetch', async () => {
+    let saferFetchCount = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      const u = typeof url === 'string' ? url : url.toString();
+      if (u.includes('safer.fmcsa.dot.gov')) {
+        saferFetchCount++;
+        return { ok: true, status: 200, text: async () => `
+          <TABLE summary="Inspections">
+            <TR><TH SCOPE="ROW">Inspections</TH><TD>12</TD><TD>8</TD></TR>
+            <TR><TH SCOPE="ROW">Out of Service</TH><TD>1</TD><TD>0</TD></TR>
+            <TR><TH SCOPE="ROW">Out of Service %</TH><TD>8.3</TD><TD>0.0</TD></TR>
+          </TABLE>` };
+      }
+      // Auth cache / other supabase-related fetches
+      return { ok: false, status: 404, json: async () => null, text: async () => '' };
+    };
+
+    const mockSupa = {
+      from() {
+        const chain = {
+          select() { return chain; }, eq() { return chain; },
+          limit() { return chain; }, upsert() { return Promise.resolve({ data: null }); },
+          maybeSingle() { return Promise.resolve({ data: null }); },
+          then(resolve) { return Promise.resolve({ data: [] }).then(resolve); },
+        };
+        return chain;
+      },
+    };
+    const fmcsaSnap = {
+      carrierName: 'TEST CARRIER', authorityStatus: 'Active-Common',
+      safetyRating: 'None/Unrated', powerUnits: '5', inspections24mo: '10',
+      driverInspections24mo: '8', truckOosPct: '10.00', driverOosPct: '5.00',
+      nationalAvgTruckOos: '20', nationalAvgDriverOos: '5',
+      activeFederalOOS: false, hasBrokerAuthority: false, fmcsaPhone: '5551234567',
+      fmcsaLiabilityOnFile: 1000000, fmcsaLiabilityRequired: 750000, fmcsaLiabilityIsRequired: 'Y',
+    };
+
+    const runCache = new Map();
+    const stats = { cacheHits: 0, liveFetches: 0 };
+    const saferOpts = { runCache, stats };
+
+    try {
+      // 3 buildCarrierSnapshot calls with the same DOT, shared saferOpts
+      const s1 = await buildCarrierSnapshot('7777777', fmcsaSnap, null, {}, mockSupa, null, saferOpts);
+      const s2 = await buildCarrierSnapshot('7777777', fmcsaSnap, null, {}, mockSupa, null, saferOpts);
+      const s3 = await buildCarrierSnapshot('7777777', fmcsaSnap, null, {}, mockSupa, null, saferOpts);
+
+      assert(saferFetchCount === 1, `expected 1 SAFER fetch, got ${saferFetchCount}`);
+      assert(stats.liveFetches === 1, `stats.liveFetches: expected 1, got ${stats.liveFetches}`);
+      assert(stats.cacheHits === 2, `stats.cacheHits: expected 2, got ${stats.cacheHits}`);
+      // All 3 snapshots should have the same SAFER-derived OOS rates
+      assert(s1.truckOosPct === '8.30', `s1.truckOosPct: expected '8.30', got '${s1.truckOosPct}'`);
+      assert(s2.truckOosPct === '8.30', `s2.truckOosPct: expected '8.30', got '${s2.truckOosPct}'`);
+      assert(s3.truckOosPct === '8.30', `s3.truckOosPct: expected '8.30', got '${s3.truckOosPct}'`);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }));
+
+  // ── SAFER cache: DB cache under 24h → 0 live fetches ─────────────────────
+  results.push(await t('safer-cache: DB cache under 24h → 0 live fetches', async () => {
+    let fetchCount = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () => { fetchCount++; return { ok: false, status: 500 }; };
+    try {
+      const now = new Date('2026-12-11T12:00:00Z');
+      const freshRow = {
+        vehicle_insp: 10, driver_insp: 5,
+        vehicle_oos_pct: 7.1, driver_oos_pct: 3.2,
+        vehicle_oos_insp: 1, driver_oos_insp: 0,
+        fetched_at: '2026-12-11T06:00:00Z',  // 6h ago — under 24h TTL
+      };
+      const mockSupa = {
+        from(table) {
+          return {
+            select()  { return this; },
+            eq()      { return this; },
+            maybeSingle() {
+              if (table === 'safer_snapshot_cache') return Promise.resolve({ data: freshRow });
+              return Promise.resolve({ data: null });
+            },
+          };
+        },
+      };
+
+      const stats = { cacheHits: 0, liveFetches: 0 };
+      const result = await fetchSaferCached('8888888', { supabase: mockSupa, stats, now });
+
+      assert(fetchCount === 0, `expected 0 live fetches, got ${fetchCount}`);
+      assert(stats.cacheHits === 1, `stats.cacheHits: expected 1, got ${stats.cacheHits}`);
+      assert(stats.liveFetches === 0, `stats.liveFetches: expected 0, got ${stats.liveFetches}`);
+      assert(result.vehicleOosPct === 7.1, `vehicleOosPct: expected 7.1, got ${result?.vehicleOosPct}`);
+      assert(result.driverOosPct === 3.2, `driverOosPct: expected 3.2, got ${result?.driverOosPct}`);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   }));
 
   return results;
