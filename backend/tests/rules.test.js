@@ -4327,5 +4327,44 @@ export async function runAll() {
     }
   }));
 
+  // ── SAFER cache: DB error → falls back to live fetch, no crash ──────────────
+  results.push(await t('safer-cache: DB error falls back to live fetch, no crash', async () => {
+    let fetchCount = 0;
+    const origFetch = globalThis.fetch;
+    const fakeHtml = `<html><body>
+      The information below reflects the content of the FMCSA management information systems as of <FONT color="#0000C0">12/01/2026</FONT>.
+      <TABLE summary="Inspections"><TR><TH></TH><TH>Vehicle</TH><TH>Driver</TH></TR>
+      <TR><TH SCOPE="ROW">Inspections</TH><TD>5</TD><TD>3</TD></TR>
+      <TR><TH SCOPE="ROW">Out of Service</TH><TD>1</TD><TD>0</TD></TR>
+      <TR><TH SCOPE="ROW">Out of Service %</TH><TD>20.00</TD><TD>0.00</TD></TR>
+      </TABLE></body></html>`;
+    globalThis.fetch = async () => {
+      fetchCount++;
+      return { ok: true, status: 200, text: async () => fakeHtml };
+    };
+    try {
+      const throwingSupa = {
+        from() {
+          return {
+            select()      { return this; },
+            eq()          { return this; },
+            maybeSingle() { throw new Error('DB connection refused'); },
+            upsert()      { throw new Error('DB upsert failed'); },
+          };
+        },
+      };
+      const stats = { cacheHits: 0, liveFetches: 0 };
+      const result = await fetchSaferCached('7777777', { supabase: throwingSupa, stats });
+
+      assert(fetchCount === 1, `expected 1 live fetch after DB error, got ${fetchCount}`);
+      assert(stats.liveFetches === 1, `stats.liveFetches: expected 1, got ${stats.liveFetches}`);
+      assert(stats.cacheHits === 0, `stats.cacheHits: expected 0, got ${stats.cacheHits}`);
+      assert(result != null, 'result should not be null — live fetch should succeed');
+      assert(result.snapshotDate === '12/01/2026', `snapshotDate: expected 12/01/2026, got ${result?.snapshotDate}`);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }));
+
   return results;
 }
