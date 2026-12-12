@@ -590,6 +590,31 @@ export function filterAlertableReasons(currentReasons, overriddenReasons) {
   });
 }
 
+/**
+ * Given reasons that passed the booking-baseline filter, suppress any whose
+ * category was already alerted on a previous monitoring run for this load.
+ * Re-alert only if the category is an ESCALATION of a previously-alerted one.
+ */
+export function filterDeduplicatedReasons(reasons, alertedCategories) {
+  if (!alertedCategories?.length) return reasons;
+  const alertedSet = new Set(alertedCategories);
+
+  // Build set of categories that are escalations of any previously-alerted category
+  const escalatedFromAlerted = new Set();
+  for (const prevCat of alertedSet) {
+    for (const esc of (ESCALATIONS[prevCat] || [])) {
+      escalatedFromAlerted.add(esc);
+    }
+  }
+
+  return reasons.filter(reason => {
+    const cat = categorizeReason(reason);
+    if (escalatedFromAlerted.has(cat)) return true;  // escalation → re-alert
+    if (alertedSet.has(cat))           return false; // same category → suppress
+    return true;                                      // new category → alert
+  });
+}
+
 // Reword insurance-expiry reasons for monitoring context (carrier is already on a load).
 function monitorReason(text) {
   return text.replace(/— confirm renewal before booking/gi,
@@ -712,10 +737,12 @@ async function checkSingleLoad(load, settings, tenantEmail, supabase, webKey, sw
     if (result.tier !== 'GREEN') {
       const alertable = filterAlertableReasons(result.reasons, bookingReasons)
         .map(monitorReason);
-      if (alertable.length > 0) {
+      // Dedup: suppress categories already alerted on this load (re-alert only on escalation)
+      const deduped = filterDeduplicatedReasons(alertable, load.alerted_categories);
+      if (deduped.length > 0) {
         alertType = 'status_change';
         newStatus = 'alert';
-        issues    = alertable;
+        issues    = deduped;
       }
     }
     // FMCSA succeeded — reset consecutive failure counter
@@ -746,7 +773,13 @@ async function checkSingleLoad(load, settings, tenantEmail, supabase, webKey, sw
     last_issues:       issues.length ? issues : null,
     fmcsa_fail_count:  fmcsaFailCount,
   };
-  if (alertType) update.last_alert_at = new Date().toISOString();
+  if (alertType) {
+    update.last_alert_at = new Date().toISOString();
+    // Merge newly-alerted categories into the persisted set
+    const prevCats = Array.isArray(load.alerted_categories) ? load.alerted_categories : [];
+    const newCats  = issues.map(categorizeReason);
+    update.alerted_categories = [...new Set([...prevCats, ...newCats])];
+  }
 
   await supabase.from('monitored_loads').update(update).eq('id', load.id);
 

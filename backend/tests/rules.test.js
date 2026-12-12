@@ -4,7 +4,7 @@
 import { runVettingRules, DEFAULT_SETTINGS, classifyEmailMatch } from '../lib/rules_engine.js';
 import { generateVettingPDF } from '../lib/pdf_generator.js';
 import { mergeResults, applyToSubmission, detectEdits, validateLookupRow, applyStricterEdits } from '../lib/lookup_merge.js';
-import { refreshInsuranceCancellations, refreshOosOrders, refreshSaferRevocations, refreshMotusSuspensions, runPostRefreshChecks, withLoadTimeout, isDeliveryWithin8Hours, filterAlertableReasons, normalizeInsurerName, buildCarrierSnapshot } from '../lib/monitor.js';
+import { refreshInsuranceCancellations, refreshOosOrders, refreshSaferRevocations, refreshMotusSuspensions, runPostRefreshChecks, withLoadTimeout, isDeliveryWithin8Hours, filterAlertableReasons, filterDeduplicatedReasons, normalizeInsurerName, buildCarrierSnapshot } from '../lib/monitor.js';
 import { fmcsaMcLookup, parseSaferInspections, extractGrantDate, fetchSocrataGrantDate } from '../routes/fmcsa.js';
 import { fetchInsuranceHistory } from '../routes/insurance.js';
 import { fetchSaferCached } from '../lib/safer_cache.js';
@@ -4410,6 +4410,29 @@ export async function runAll() {
     } finally {
       globalThis.fetch = origFetch;
     }
+  }));
+
+  // ── Alert dedup: same issue on two runs → 1 alert ──────────────────────────
+  results.push(await t('alert-dedup: same issue on two consecutive runs → suppressed on second', async () => {
+    // Run 1: auto_insurance_expiry fires for the first time (no prior alerted categories)
+    const reasons1 = ['Auto liability insurance expires in 21 days — confirm renewal, carrier is on an active load'];
+    const deduped1 = filterDeduplicatedReasons(reasons1, []);
+    assert(deduped1.length === 1, `run 1 should alert: got ${deduped1.length}`);
+
+    // After run 1, alerted_categories = ['auto_insurance_expiry']
+    // Run 2: same issue, day count changed (21 → 20), but same category
+    const reasons2 = ['Auto liability insurance expires in 20 days — confirm renewal, carrier is on an active load'];
+    const deduped2 = filterDeduplicatedReasons(reasons2, ['auto_insurance_expiry']);
+    assert(deduped2.length === 0, `run 2 should suppress same category: got ${deduped2.length}`);
+  }));
+
+  // ── Alert dedup: escalation (21 days → 7 days → expired) re-alerts ─────────
+  results.push(await t('alert-dedup: escalation from expiry to expired triggers second alert', async () => {
+    // After alerting on auto_insurance_expiry, the insurance actually expires
+    const reasons = ['Auto liability insurance expired — carrier is on an active load'];
+    const deduped = filterDeduplicatedReasons(reasons, ['auto_insurance_expiry']);
+    assert(deduped.length === 1, `escalation (expiry→expired) must re-alert: got ${deduped.length}`);
+    assert(deduped[0].includes('expired'), `should be the expired reason`);
   }));
 
   // ── SAFER cache: DB error → falls back to live fetch, no crash ──────────────
