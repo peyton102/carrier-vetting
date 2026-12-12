@@ -51,7 +51,7 @@
   },
   "2640993": {
     "name": "GULLY TRANSPORT LLC",
-    "no-sw": { "verdict": "REJECT", "keyReasons": ["Liability insurance cancelled", "Driver OOS rate 7.1% exceeds the 7% hard limit", "Hours of Service BASIC 72%"], "pdfContains": ["Fatal: 0", "!! CANCELLED 06/13/2026, no replacement on file. Not valid coverage"] },
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["Liability insurance cancelled", "Driver OOS rate 7.1% exceeds the 7% hard limit", "Hours of Service BASIC 72%"], "pdfContains": ["Fatal: 0", "!! CANCELLED 06/13/2026, no replacement on file. Not valid coverage", "SAFER (as of 11/24/2026)"] },
     "sw":    { "verdict": "REJECT", "keyReasons": ["Auto liability $0 is below the federal minimum", "Driver OOS rate 7.1% exceeds the 7% hard limit", "Hours of Service BASIC 72%"], "pdfContains": ["$0", "Fatal: 0"] }
   },
   "2872911": {

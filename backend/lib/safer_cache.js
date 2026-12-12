@@ -7,7 +7,7 @@
 //
 // Flow: memory map → DB cache → live fetch → upsert DB + store in map.
 
-import { parseSaferInspections } from '../routes/fmcsa.js';
+import { parseSaferInspections, parseSaferSnapshotDate } from '../routes/fmcsa.js';
 
 const SAFER_BASE = 'https://safer.fmcsa.dot.gov';
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -21,7 +21,7 @@ const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
  * @param {Map}           [opts.runCache]  — per-run in-memory Map (DOT string → result)
  * @param {object}        [opts.stats]     — { cacheHits, liveFetches } counter object
  * @param {Date}          [opts.now]       — current time (for testing)
- * @returns {object|null} { vehicleOosPct, driverOosPct, vehicleInsp, driverInsp, vehicleOosInsp, driverOosInsp } or null
+ * @returns {object|null} { vehicleOosPct, driverOosPct, vehicleInsp, driverInsp, vehicleOosInsp, driverOosInsp, snapshotDate } or null
  */
 export async function fetchSaferCached(dot, opts = {}) {
   const dotStr = String(dot);
@@ -38,7 +38,7 @@ export async function fetchSaferCached(dot, opts = {}) {
     try {
       const { data: row } = await supabase
         .from('safer_snapshot_cache')
-        .select('vehicle_insp, driver_insp, vehicle_oos_pct, driver_oos_pct, vehicle_oos_insp, driver_oos_insp, fetched_at')
+        .select('vehicle_insp, driver_insp, vehicle_oos_pct, driver_oos_pct, vehicle_oos_insp, driver_oos_insp, safer_snapshot_date, fetched_at')
         .eq('dot_number', dotStr)
         .maybeSingle();
 
@@ -48,10 +48,11 @@ export async function fetchSaferCached(dot, opts = {}) {
           const cached = {
             vehicleInsp:    row.vehicle_insp,
             driverInsp:     row.driver_insp,
-            vehicleOosPct:  row.vehicle_oos_pct,
-            driverOosPct:   row.driver_oos_pct,
+            vehicleOosPct:  row.vehicle_oos_pct != null ? Number(row.vehicle_oos_pct) : null,
+            driverOosPct:   row.driver_oos_pct  != null ? Number(row.driver_oos_pct)  : null,
             vehicleOosInsp: row.vehicle_oos_insp,
             driverOosInsp:  row.driver_oos_insp,
+            snapshotDate:   row.safer_snapshot_date || null,
           };
           if (runCache) runCache.set(dotStr, cached);
           if (stats) stats.cacheHits++;
@@ -70,7 +71,10 @@ export async function fetchSaferCached(dot, opts = {}) {
     const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
     if (res.ok) {
       const html = await res.text();
-      result = parseSaferInspections(html);
+      const insp = parseSaferInspections(html);
+      if (insp) {
+        result = { ...insp, snapshotDate: parseSaferSnapshotDate(html) };
+      }
     }
   } catch (e) {
     console.warn(`[SAFER-CACHE] Live fetch failed for DOT ${dot}: ${e.message}`);
@@ -81,14 +85,15 @@ export async function fetchSaferCached(dot, opts = {}) {
   if (supabase && result) {
     try {
       await supabase.from('safer_snapshot_cache').upsert({
-        dot_number:      dotStr,
-        vehicle_insp:    result.vehicleInsp,
-        driver_insp:     result.driverInsp,
-        vehicle_oos_pct: result.vehicleOosPct,
-        driver_oos_pct:  result.driverOosPct,
-        vehicle_oos_insp: result.vehicleOosInsp,
-        driver_oos_insp:  result.driverOosInsp,
-        fetched_at:      now.toISOString(),
+        dot_number:          dotStr,
+        vehicle_insp:        result.vehicleInsp,
+        driver_insp:         result.driverInsp,
+        vehicle_oos_pct:     result.vehicleOosPct,
+        driver_oos_pct:      result.driverOosPct,
+        vehicle_oos_insp:    result.vehicleOosInsp,
+        driver_oos_insp:     result.driverOosInsp,
+        safer_snapshot_date: result.snapshotDate || null,
+        fetched_at:          now.toISOString(),
       }, { onConflict: 'dot_number' });
     } catch (e) {
       console.warn(`[SAFER-CACHE] DB upsert failed for DOT ${dot}: ${e.message}`);

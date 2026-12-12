@@ -481,6 +481,7 @@ export async function buildCarrierSnapshot(dot, fmcsa, sw, pending = {}, supabas
         if (saferInsp.vehicleOosPct != null) snap.truckOosPct  = parseFloat(saferInsp.vehicleOosPct).toFixed(2);
         if (saferInsp.driverOosPct  != null) snap.driverOosPct = parseFloat(saferInsp.driverOosPct).toFixed(2);
         if (saferInsp.vehicleInsp   != null) snap.inspections24mo = String(saferInsp.vehicleInsp);
+        if (saferInsp.snapshotDate)          snap.saferSnapshotDate = saferInsp.snapshotDate;
       }
     } catch (e) {
       console.warn(`[MONITOR] SAFER cache fetch failed for DOT ${dot}: ${e.message}`);
