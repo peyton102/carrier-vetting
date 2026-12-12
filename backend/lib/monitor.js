@@ -1592,7 +1592,7 @@ export async function refreshInsuranceCancellations(supabase) {
         const { error } = await supabase
           .from('insurance_cancellations')
           .upsert(rows.slice(i, i + 200), { onConflict: 'dot_number' });
-        if (error) console.error('[INSUR] Upsert error:', error.message);
+        if (error) throw new Error(`Upsert error at offset ${i}: ${error.message}`);
       }
     }
 
@@ -1610,6 +1610,7 @@ export async function refreshInsuranceCancellations(supabase) {
     console.log('[INSUR] Refresh complete');
   } catch (e) {
     console.error('[INSUR] Refresh failed:', e.message);
+    throw e;
   }
 }
 
@@ -1642,8 +1643,7 @@ export async function refreshOosOrders(supabase) {
     const rows = await fetchAllSocrata(OOS_DS, where, 'OOS');
 
     if (rows.length < expected) {
-      console.error(`[OOS] INCOMPLETE: fetched ${rows.length} of ${expected} — aborting, table unchanged`);
-      return;
+      throw new Error(`INCOMPLETE: fetched ${rows.length} of ${expected} — aborting, table unchanged`);
     }
 
     // Deduplicate on conflict key before upserting — Socrata sometimes returns
@@ -1664,21 +1664,11 @@ export async function refreshOosOrders(supabase) {
     const dbRows = [...seen.values()];
     console.log(`[OOS] ${rows.length} raw → ${dbRows.length} after dedup`);
 
-    let upsertError = false;
     for (let i = 0; i < dbRows.length; i += 200) {
       const { error } = await supabase
         .from('oos_orders')
         .upsert(dbRows.slice(i, i + 200), { onConflict: 'dot_number,oos_date,oos_reason' });
-      if (error) {
-        console.error(`[OOS] Upsert error at offset ${i}: ${error.message}`);
-        upsertError = true;
-        break;
-      }
-    }
-
-    if (upsertError) {
-      console.error('[OOS] Load failed — skipping sweep, last_verified_at NOT updated');
-      return;
+      if (error) throw new Error(`Upsert error at offset ${i}: ${error.message}`);
     }
 
     await batchedSweep(supabase, 'OOS', 'oos_orders', jobStartedAt);
@@ -1693,6 +1683,7 @@ export async function refreshOosOrders(supabase) {
     console.log(`[OOS] Refresh complete — ${dbRows.length} rows`);
   } catch (e) {
     console.error('[OOS] Refresh failed:', e.message);
+    throw e;
   }
 }
 
@@ -1821,39 +1812,55 @@ export async function refreshSaferRevocations(supabase) {
         console.log(`[REVOKE] Memory at page ${pageNum} — RSS: ${Math.round(m.rss / 1048576)} MB, heap: ${Math.round(m.heapUsed / 1048576)}/${Math.round(m.heapTotal / 1048576)} MB`);
       }
 
-      if (dbPage.length > 0) {
-        const { error } = await supabase
+      for (let b = 0; b < dbPage.length; b += 500) {
+        const batch = dbPage.slice(b, b + 500);
+        let { error } = await supabase
           .from('safer_revocations')
-          .upsert(dbPage, { onConflict: 'dot_number,effective_date,order_type_desc' });
+          .upsert(batch, { onConflict: 'dot_number,effective_date,order_type_desc' });
         if (error) {
-          console.error(`[REVOKE] Upsert error at offset ${offset}: ${error.message}`);
-          upsertError = true;
-          break;
+          console.warn(`[REVOKE] Upsert error at offset ${offset}+${b} (${error.message}), retrying batch…`);
+          const retry = await supabase
+            .from('safer_revocations')
+            .upsert(batch, { onConflict: 'dot_number,effective_date,order_type_desc' });
+          if (retry.error) {
+            console.error(`[REVOKE] Retry failed at offset ${offset}+${b}: ${retry.error.message}`);
+            upsertError = true;
+            break;
+          }
+          console.log(`[REVOKE] Retry succeeded at offset ${offset}+${b}`);
         }
       }
-      if (dbNotices.length > 0) {
-        const { error } = await supabase
+      if (upsertError) break;
+      for (let b = 0; b < dbNotices.length; b += 500) {
+        const batch = dbNotices.slice(b, b + 500);
+        let { error } = await supabase
           .from('safer_revocation_notices')
-          .upsert(dbNotices, { onConflict: 'dot_number,docket_number,type_license' });
+          .upsert(batch, { onConflict: 'dot_number,docket_number,type_license' });
         if (error) {
-          console.error(`[REVOKE] Notice upsert error at offset ${offset}: ${error.message}`);
-          upsertError = true;
-          break;
+          console.warn(`[REVOKE] Notice upsert error at offset ${offset}+${b} (${error.message}), retrying batch…`);
+          const retry = await supabase
+            .from('safer_revocation_notices')
+            .upsert(batch, { onConflict: 'dot_number,docket_number,type_license' });
+          if (retry.error) {
+            console.error(`[REVOKE] Notice retry failed at offset ${offset}+${b}: ${retry.error.message}`);
+            upsertError = true;
+            break;
+          }
+          console.log(`[REVOKE] Notice retry succeeded at offset ${offset}+${b}`);
         }
       }
+      if (upsertError) break;
 
       if (page.length < limit) break;
       offset += limit;
     }
 
     if (upsertError) {
-      console.error('[REVOKE] Load failed — skipping sweep, last_verified_at NOT updated');
-      return;
+      throw new Error('Upsert failed after retry — skipping sweep, last_verified_at NOT updated');
     }
 
     if (fetched < expected) {
-      console.error(`[REVOKE] INCOMPLETE: fetched ${fetched} of ${expected} — aborting, table unchanged`);
-      return;
+      throw new Error(`INCOMPLETE: fetched ${fetched} of ${expected} — aborting, table unchanged`);
     }
 
     await batchedSweep(supabase, 'REVOKE',         'safer_revocations',         jobStartedAt);
@@ -1869,6 +1876,7 @@ export async function refreshSaferRevocations(supabase) {
     console.log(`[REVOKE] Refresh complete — ${fetched} rows`);
   } catch (e) {
     console.error('[REVOKE] Refresh failed:', e.message);
+    throw e;
   }
 }
 
@@ -1888,8 +1896,7 @@ export async function refreshMotusSuspensions(supabase) {
     const rows = await fetchAllSocrata(MOTUS_DS, where, 'MOTUS');
 
     if (rows.length < expected) {
-      console.error(`[MOTUS] INCOMPLETE: fetched ${rows.length} of ${expected} — aborting, table unchanged`);
-      return;
+      throw new Error(`INCOMPLETE: fetched ${rows.length} of ${expected} — aborting, table unchanged`);
     }
 
     // Split on effective date: confirmed suspensions vs. notices (served, no effective date).
@@ -1925,33 +1932,17 @@ export async function refreshMotusSuspensions(supabase) {
     const dbNotices = [...seenNotices.values()];
     console.log(`[MOTUS] ${rows.length} raw → ${dbRows.length} suspensions, ${dbNotices.length} notices`);
 
-    let upsertError = false;
     for (let i = 0; i < dbRows.length; i += 200) {
       const { error } = await supabase
         .from('motus_suspensions')
         .upsert(dbRows.slice(i, i + 200), { onConflict: 'dot_number,effective_date,order_type_desc' });
-      if (error) {
-        console.error(`[MOTUS] Upsert error at offset ${i}: ${error.message}`);
-        upsertError = true;
-        break;
-      }
+      if (error) throw new Error(`Upsert error at offset ${i}: ${error.message}`);
     }
-    if (!upsertError) {
-      for (let i = 0; i < dbNotices.length; i += 200) {
-        const { error } = await supabase
-          .from('motus_suspension_notices')
-          .upsert(dbNotices.slice(i, i + 200), { onConflict: 'dot_number,docket_number,op_auth_type' });
-        if (error) {
-          console.error(`[MOTUS] Notice upsert error at offset ${i}: ${error.message}`);
-          upsertError = true;
-          break;
-        }
-      }
-    }
-
-    if (upsertError) {
-      console.error('[MOTUS] Load failed — skipping sweeps, last_verified_at NOT updated');
-      return;
+    for (let i = 0; i < dbNotices.length; i += 200) {
+      const { error } = await supabase
+        .from('motus_suspension_notices')
+        .upsert(dbNotices.slice(i, i + 200), { onConflict: 'dot_number,docket_number,op_auth_type' });
+      if (error) throw new Error(`Notice upsert error at offset ${i}: ${error.message}`);
     }
 
     await batchedSweep(supabase, 'MOTUS',         'motus_suspensions',         jobStartedAt);
@@ -1967,6 +1958,7 @@ export async function refreshMotusSuspensions(supabase) {
     console.log(`[MOTUS] Refresh complete — ${dbRows.length} suspensions, ${dbNotices.length} notices`);
   } catch (e) {
     console.error('[MOTUS] Refresh failed:', e.message);
+    throw e;
   }
 }
 

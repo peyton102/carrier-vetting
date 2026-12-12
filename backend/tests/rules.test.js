@@ -1447,6 +1447,91 @@ export async function runAll() {
       `daily_load_status not written for motus_suspensions; writes: ${JSON.stringify(dlsWrites)}`);
   }));
 
+  // DLS-REVOKE-TIMEOUT. Upsert timeout → batch retry succeeds.
+  results.push(await t('DLS: REVOKE upsert timeout → batch retry succeeds, load completes', async () => {
+    const dlsWrites = [];
+    let upsertCalls = 0;
+    const supa = {
+      from(table) {
+        return {
+          upsert(data) {
+            if (table === 'daily_load_status') {
+              dlsWrites.push(...(Array.isArray(data) ? data : [data]));
+              return Promise.resolve({ error: null });
+            }
+            upsertCalls++;
+            // First call to safer_revocations: timeout, second: success
+            if (table === 'safer_revocations' && upsertCalls === 1) {
+              return Promise.resolve({ error: { message: 'canceling statement due to statement timeout' } });
+            }
+            return Promise.resolve({ error: null });
+          },
+          select() {
+            return {
+              eq() { return { maybeSingle: () => Promise.resolve({ data: null, error: null }) }; },
+            };
+          },
+        };
+      },
+      rpc() { return Promise.resolve({ data: 0, error: null }); },
+    };
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = function(url) {
+      const u = String(url);
+      if (u.includes('api/views/'))       return Promise.resolve({ ok: true, json: () => Promise.resolve({ rowsUpdatedAt: 1 }) });
+      if (u.includes('$select=count(*)')) return Promise.resolve({ ok: true, json: () => Promise.resolve([{ count: '1' }]) });
+      return Promise.resolve({ ok: true, json: () => Promise.resolve([{
+        dot_number: '123456', order2_type_desc: 'INVOLUNTARY REVOCATION',
+        order2_effective_date: '01/01/2024', docket_number: 'MC-123',
+      }]) });
+    };
+    try {
+      await refreshSaferRevocations(supa);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+    assert(upsertCalls >= 2, `expected retry (≥2 upsert calls), got ${upsertCalls}`);
+    assert(dlsWrites.some(r => r.table_name === 'safer_revocations'),
+      'daily_load_status should be written after successful retry');
+  }));
+
+  // DLS-REVOKE-PERMANENT. Permanent upsert failure → throw → withLoadTimeout returns ok:false.
+  results.push(await t('DLS: REVOKE permanent upsert failure → withLoadTimeout returns ok:false', async () => {
+    const supa = {
+      from(table) {
+        return {
+          upsert() {
+            if (table === 'daily_load_status') return Promise.resolve({ error: null });
+            return Promise.resolve({ error: { message: 'relation "safer_revocations" does not exist' } });
+          },
+          select() {
+            return {
+              eq() { return { maybeSingle: () => Promise.resolve({ data: null, error: null }) }; },
+            };
+          },
+        };
+      },
+      rpc() { return Promise.resolve({ data: 0, error: null }); },
+    };
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = function(url) {
+      const u = String(url);
+      if (u.includes('api/views/'))       return Promise.resolve({ ok: true, json: () => Promise.resolve({ rowsUpdatedAt: 1 }) });
+      if (u.includes('$select=count(*)')) return Promise.resolve({ ok: true, json: () => Promise.resolve([{ count: '1' }]) });
+      return Promise.resolve({ ok: true, json: () => Promise.resolve([{
+        dot_number: '123456', order2_type_desc: 'INVOLUNTARY REVOCATION',
+        order2_effective_date: '01/01/2024', docket_number: 'MC-123',
+      }]) });
+    };
+    try {
+      const result = await withLoadTimeout('REVOKE', () => refreshSaferRevocations(supa));
+      assert(!result.ok, `expected ok:false, got ok:${result.ok}`);
+      assert(result.error, 'expected error message');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }));
+
   // PDF-FP-1. PDF generates, SHA-256 is a 64-char hex string
   results.push(await t('PDF integrity: sha256 of generated PDF is 64-char hex', async () => {
     const r = runVettingRules(CLEAN, CFG);
