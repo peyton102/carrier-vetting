@@ -9,7 +9,11 @@ import { fileURLToPath } from 'url';
 import { execSync } from 'child_process';
 import { XMLParser } from 'fast-xml-parser';
 
-import { fmcsaDotLookup, fetchSocrataGrantDate } from '../../routes/fmcsa.js';
+import {
+  fmcsaDotLookup, fetchSocrataGrantDate,
+  parseSaferSnapshotDate, parseSaferInspections, parseSaferPhone,
+  parseSaferCrashes, parseSaferOosAverages, parseSaferMileage,
+} from '../../routes/fmcsa.js';
 import { fetchInsuranceHistory } from '../../routes/insurance.js';
 import { mergeResults, applyToSubmission, detectEdits } from '../../lib/lookup_merge.js';
 import { runVettingRules, DEFAULT_SETTINGS } from '../../lib/rules_engine.js';
@@ -1139,6 +1143,7 @@ export default async function goldenTests() {
         reasons: result.reasons,
         warnings: result.warnings || [],
         notes:   result.notes || [],
+        saferSnapshotDate: carrierData.saferSnapshotDate || null,
       };
     } finally {
       unfreezeDate();
@@ -1211,11 +1216,125 @@ export default async function goldenTests() {
       assert(alertable.length === 0,
         `monitoring would fire false alert:\n  alertable: ${JSON.stringify(alertable)}`);
 
+      // 3. saferSnapshotDate must equal the real SAFER HTML date (not fetched_at)
+      const saferHtmlForDate = loadFixture(dot, 'safer.html');
+      if (saferHtmlForDate && typeof saferHtmlForDate === 'string') {
+        const expectedDate = parseSaferSnapshotDate(saferHtmlForDate);
+        if (expectedDate) {
+          assert(monitor.saferSnapshotDate === expectedDate,
+            `saferSnapshotDate: expected "${expectedDate}" from SAFER HTML, got "${monitor.saferSnapshotDate}"`);
+        }
+      }
+
       results.push({ name: fullName, pass: true });
     } catch (e) {
       results.push({ name, pass: false, error: e.message });
     }
   }
+
+  // ── Lookup SAFER cache-hit tests ─────────────────────────────────────────
+  const lookupCacheResults = await runLookupCacheTests();
+  results.push(...lookupCacheResults);
+
+  return results;
+}
+
+// ── Lookup SAFER cache-hit test ─────────────────────────────────────────────
+// Proves: lookup with a fresh SAFER cache row → 0 live SAFER fetches,
+// same FMCSA payload (cert fields unchanged).
+
+export async function runLookupCacheTests() {
+  const results = [];
+  const DOT = '2640993'; // GULLY TRANSPORT — has SAFER data with OOS, crashes, etc.
+
+  function assert(cond, msg) { if (!cond) throw new Error(msg); }
+  function t(name, fn) { return fn().then(() => ({ name, pass: true }), e => ({ name, pass: false, error: e.message })); }
+
+  // Parse SAFER HTML fixture into cache row shape
+  const saferHtml = loadFixture(DOT, 'safer.html');
+  const insp      = parseSaferInspections(saferHtml);
+  const cacheRow  = {
+    vehicle_insp:        insp.vehicleInsp,
+    driver_insp:         insp.driverInsp,
+    vehicle_oos_pct:     insp.vehicleOosPct != null ? String(insp.vehicleOosPct) : null,  // numeric(5,2) → string from PG
+    driver_oos_pct:      insp.driverOosPct  != null ? String(insp.driverOosPct)  : null,
+    vehicle_oos_insp:    insp.vehicleOosInsp,
+    driver_oos_insp:     insp.driverOosInsp,
+    safer_snapshot_date: parseSaferSnapshotDate(saferHtml),
+    safer_extra: {
+      phone:   parseSaferPhone(saferHtml)       || '',
+      crashes: parseSaferCrashes(saferHtml)      || null,
+      oos:     parseSaferOosAverages(saferHtml) || null,
+      mileage: parseSaferMileage(saferHtml)     || null,
+    },
+    fetched_at: '2026-11-24T10:00:00Z', // well within 24h TTL
+  };
+
+  results.push(await t('lookup-cache: fresh SAFER cache row → 0 live SAFER fetches, same payload', async () => {
+    const origFetch = globalThis.fetch;
+    let saferFetchCount = 0;
+    const mockFetch = createFetchMock(DOT);
+
+    // Wrap to count SAFER fetches
+    globalThis.fetch = async function(url, ...args) {
+      const u = typeof url === 'string' ? url : url.toString();
+      if (u.includes('safer.fmcsa.dot.gov')) {
+        saferFetchCount++;
+        // Should NOT be reached — cache should serve it
+        return mockFetch(url, ...args);
+      }
+      return mockFetch(url, ...args);
+    };
+
+    // Mock supabase that serves the SAFER cache row
+    const mockSupa = {
+      from(table) {
+        let eqFilters = {};
+        return {
+          select()       { return this; },
+          eq(col, val)   { eqFilters[col] = val; return this; },
+          maybeSingle()  {
+            if (table === 'safer_snapshot_cache') return Promise.resolve({ data: cacheRow });
+            return Promise.resolve({ data: null });
+          },
+          upsert()       { return Promise.resolve({ data: null, error: null }); },
+        };
+      },
+    };
+
+    const meta = loadFixture(DOT, 'capture_meta.json');
+    const capturedAt = meta?.capturedAt || '2026-11-24T12:00:00Z';
+    freezeDate(capturedAt);
+
+    const origKey = process.env.FMCSA_WEBKEY;
+    process.env.FMCSA_WEBKEY = 'golden-test-stub';
+
+    try {
+      // Run 1: no cache (live SAFER fetch via mock)
+      const baseline = await fmcsaDotLookup(DOT, 'golden-test-stub');
+
+      // Run 2: with SAFER cache (should skip SAFER fetch)
+      saferFetchCount = 0;
+      const cached = await fmcsaDotLookup(DOT, 'golden-test-stub', { supabase: mockSupa });
+
+      assert(saferFetchCount === 0, `expected 0 SAFER fetches with cache, got ${saferFetchCount}`);
+
+      // Key cert fields must match
+      assert(cached.truckOosPct  === baseline.truckOosPct,  `truckOosPct: ${cached.truckOosPct} !== ${baseline.truckOosPct}`);
+      assert(cached.driverOosPct === baseline.driverOosPct, `driverOosPct: ${cached.driverOosPct} !== ${baseline.driverOosPct}`);
+      assert(cached.inspections24mo  === baseline.inspections24mo,  `inspections24mo: ${cached.inspections24mo} !== ${baseline.inspections24mo}`);
+      assert(cached.saferSnapshotDate === baseline.saferSnapshotDate, `saferSnapshotDate: ${cached.saferSnapshotDate} !== ${baseline.saferSnapshotDate}`);
+      assert(cached.fmcsaPhone  === baseline.fmcsaPhone,   `fmcsaPhone: ${cached.fmcsaPhone} !== ${baseline.fmcsaPhone}`);
+      assert(cached.nationalAvgTruckOos  === baseline.nationalAvgTruckOos,  `nationalAvgTruckOos: ${cached.nationalAvgTruckOos} !== ${baseline.nationalAvgTruckOos}`);
+      assert(cached.nationalAvgDriverOos === baseline.nationalAvgDriverOos, `nationalAvgDriverOos: ${cached.nationalAvgDriverOos} !== ${baseline.nationalAvgDriverOos}`);
+      assert(cached.mcs150Mileage     === baseline.mcs150Mileage,     `mcs150Mileage: ${cached.mcs150Mileage} !== ${baseline.mcs150Mileage}`);
+      assert(cached.mcs150MileageYear === baseline.mcs150MileageYear, `mcs150MileageYear: ${cached.mcs150MileageYear} !== ${baseline.mcs150MileageYear}`);
+    } finally {
+      globalThis.fetch = origFetch;
+      process.env.FMCSA_WEBKEY = origKey;
+      unfreezeDate();
+    }
+  }));
 
   return results;
 }

@@ -7,6 +7,7 @@
 import express from 'express';
 import { createClient } from '@supabase/supabase-js';
 import { SOCRATA_BASE, socrataHeaders } from '../lib/socrata.js';
+import { fetchSaferCached } from '../lib/safer_cache.js';
 
 const router           = express.Router();
 const BASE             = 'https://mobile.fmcsa.dot.gov/qc/services';
@@ -444,73 +445,32 @@ export function parseSaferInspections(html) {
   } catch (_) { return null; }
 }
 
-// Fetch SAFER snapshot HTML once and extract all data points.
-// Retries once on timeout (SAFER occasionally drops connections under load).
-function isSaferRetryable(e, status) {
-  if (status != null) return status >= 500;
-  return (
-    e?.name === 'TimeoutError' ||
-    e?.name === 'AbortError'   ||
-    e?.code === 'ECONNRESET'   ||
-    e?.code === 'ENOTFOUND'    ||
-    e?.code === 'ECONNREFUSED'
-  );
-}
-
-async function fetchSaferData(dot) {
-  const url = `${SAFER_BASE}/query.asp?searchtype=ANY&query_type=queryCarrierSnapshot&query_param=USDOT&query_string=${dot}`;
-
-  async function attempt() {
-    const res = await fetch(url, { signal: AbortSignal.timeout(12_000) });
-    if (!res.ok) {
-      const err = new Error(`SAFER HTTP ${res.status}`);
-      err._httpStatus = res.status;
-      throw err;
-    }
-    return res.text();
-  }
-
-  let html = null;
+// Fetch SAFER snapshot data via shared cache (safer_cache.js).
+// Reshapes the flat cache result into the { inspections, phone, crashes, oos,
+// snapshotDate, mileage } shape that buildPayload expects.
+async function fetchSaferData(dot, saferOpts = {}) {
   const tSafer = Date.now();
-  try {
-    html = await attempt();
-    console.log(`[TIMING][FMCSA] SAFER HTML snapshot (DOT ${dot}): ${ms(tSafer)}`);
-  } catch (e) {
-    const reason = e?.message || String(e);
-    if (isSaferRetryable(e, e?._httpStatus)) {
-      console.warn(`[SAFER] DOT ${dot} — attempt 1 failed (${reason}), retrying in 2s`);
-      await new Promise(r => setTimeout(r, 2000));
-      try {
-        html = await attempt();
-        console.log(`[TIMING][FMCSA] SAFER HTML snapshot (DOT ${dot}): ${ms(tSafer)} (retry)`);
-      } catch (e2) {
-        console.error(`[SAFER] DOT ${dot} — attempt 2 failed (${e2?.message || e2}), giving up`);
-        console.log(`[TIMING][FMCSA] SAFER HTML snapshot (DOT ${dot}): ${ms(tSafer)} (failed after retry)`);
-      }
-    } else {
-      console.error(`[SAFER] DOT ${dot} — fetch failed (${reason}), not retryable`);
-      console.log(`[TIMING][FMCSA] SAFER HTML snapshot (DOT ${dot}): ${ms(tSafer)} (failed)`);
-    }
-  }
-
-  if (!html) {
+  const cached = await fetchSaferCached(dot, { retryOnce: true, ...saferOpts });
+  console.log(`[TIMING][FMCSA] SAFER HTML snapshot (DOT ${dot}): ${ms(tSafer)}`);
+  if (!cached) {
     console.warn(`[SAFER] DOT ${dot} — HTML unavailable, inspection data will be empty`);
     return { _saferUnavailable: true };
   }
-  const result = {
-    phone:        parseSaferPhone(html),
-    crashes:      parseSaferCrashes(html),
-    oos:          parseSaferOosAverages(html),
-    inspections:  parseSaferInspections(html),
-    snapshotDate: parseSaferSnapshotDate(html),
-    mileage:      parseSaferMileage(html),
+  return {
+    phone:        cached.phone   || '',
+    crashes:      cached.crashes || null,
+    oos:          cached.oos     || null,
+    inspections: {
+      vehicleInsp:    cached.vehicleInsp,
+      driverInsp:     cached.driverInsp,
+      vehicleOosInsp: cached.vehicleOosInsp,
+      driverOosInsp:  cached.driverOosInsp,
+      vehicleOosPct:  cached.vehicleOosPct,
+      driverOosPct:   cached.driverOosPct,
+    },
+    snapshotDate: cached.snapshotDate || null,
+    mileage:      cached.mileage || null,
   };
-  if (!result.inspections) {
-    console.warn(`[SAFER] DOT ${dot} — HTML fetched but inspection table could not be parsed`);
-  } else if (result.inspections.vehicleInsp == null) {
-    console.warn(`[SAFER] DOT ${dot} — inspection table parsed but vehicle count is empty/NaN`);
-  }
-  return result;
 }
 
 async function fetchGrantDate(dot, webKey) {
@@ -528,7 +488,7 @@ async function fetchGrantDate(dot, webKey) {
 
 // ── Exported core lookup functions (used by /api/lookup combined endpoint) ───
 
-export async function fmcsaDotLookup(dot, webKey) {
+export async function fmcsaDotLookup(dot, webKey, saferOpts = {}) {
   const tTotal = Date.now();
   console.log(`[TIMING][FMCSA] DOT ${dot}: wave 1 start — carrier + docket-numbers in parallel`);
   const tWave1 = Date.now();
@@ -551,7 +511,7 @@ export async function fmcsaDotLookup(dot, webKey) {
   const tWave2 = Date.now();
   const [grantResult, saferData] = await Promise.all([
     fetchGrantDate(dot, webKey),
-    fetchSaferData(dot),
+    fetchSaferData(dot, saferOpts),
   ]);
   console.log(`[TIMING][FMCSA] DOT ${dot}: wave 2 (authority+SAFER parallel): ${ms(tWave2)}`);
   console.log(`[TIMING][FMCSA] DOT ${dot}: total: ${ms(tTotal)}`);
@@ -561,7 +521,7 @@ export async function fmcsaDotLookup(dot, webKey) {
   return buildPayload(c, dot, docketJson, grantResult.date, saferData, sourceErrors);
 }
 
-export async function fmcsaMcLookup(mc, webKey) {
+export async function fmcsaMcLookup(mc, webKey, saferOpts = {}) {
   const docketRes = await fetchFmcsa(fmcsaUrl(`/carriers/docket-number/${mc}`, webKey));
   if (docketRes.status === 404) { const e = new Error(`MC ${mc} not found in FMCSA database`); e.httpStatus = 404; throw e; }
   if (!docketRes.ok) throw new Error(`FMCSA API HTTP ${docketRes.status} for MC ${mc}`);
@@ -583,7 +543,7 @@ export async function fmcsaMcLookup(mc, webKey) {
   const [docketsRes, grantResult, saferData] = await Promise.all([
     fetchFmcsa(fmcsaUrl(`/carriers/${dot}/docket-numbers`, webKey)).then(r => r.ok ? r.json() : null),
     fetchGrantDate(dot, webKey),
-    fetchSaferData(dot),
+    fetchSaferData(dot, saferOpts),
   ]);
   const sourceErrors = {};
   if (grantResult.error) sourceErrors.authorityGrantDate = grantResult.error;
@@ -803,6 +763,7 @@ router.get('/mc/:mc', async (req, res, next) => {
 
 // ── Legacy: keep /:dot working so existing bookmarks don't break ──────────────
 router.get('/:dot', async (req, res, next) => {
+  const saferOpts = {};
   try {
     const webKey = getWebKey();
     if (!webKey) return res.status(503).json({ error: 'FMCSA web key not configured — set FMCSA_WEBKEY in .env' });
@@ -824,7 +785,7 @@ router.get('/:dot', async (req, res, next) => {
     const docketJson = docketRes.ok ? await docketRes.json() : null;
     const [grantResult, saferData] = await Promise.all([
       fetchGrantDate(dot, webKey),
-      fetchSaferData(dot),
+      fetchSaferData(dot, saferOpts),
     ]);
     const sourceErrors = {};
     if (grantResult.error) sourceErrors.authorityGrantDate = grantResult.error;

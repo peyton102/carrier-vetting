@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS safer_snapshot_cache (
   vehicle_oos_insp    integer,              -- vehicle OOS inspection count
   driver_oos_insp     integer,              -- driver OOS inspection count
   safer_snapshot_date date,                 -- SAFER "as of" date from page header
+  safer_extra         jsonb,                -- non-inspection SAFER data (phone, crashes, oos averages, mileage)
   fetched_at          timestamptz NOT NULL DEFAULT now()
 );
 

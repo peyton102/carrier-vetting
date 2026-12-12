@@ -44,14 +44,15 @@ router.post('/', requireActive, async (req, res, next) => {
     let fmcsa = null;
     let fmcsaCannotVerify = false;
     let resolvedDot = rawDot ? rawDot.replace(/\D/g, '') : null;
+    const saferOpts = { supabase: getSupabase() };
 
     try {
       if (rawMc) {
         const mc = String(rawMc).replace(/^(MC|FF)/i, '').replace(/\D/g, '');
-        fmcsa = await fmcsaMcLookup(mc, webKey);
+        fmcsa = await fmcsaMcLookup(mc, webKey, saferOpts);
         resolvedDot = String(fmcsa.dotNumber ?? '').replace(/\D/g, '') || resolvedDot;
       } else {
-        fmcsa = await fmcsaDotLookup(resolvedDot, webKey);
+        fmcsa = await fmcsaDotLookup(resolvedDot, webKey, saferOpts);
       }
     } catch (e) {
       if (e.name === 'TimeoutError' || e.name === 'AbortError' ||
