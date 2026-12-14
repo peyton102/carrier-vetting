@@ -517,8 +517,9 @@ export async function runAll() {
 
   // 29. Contact info changed (phone) → HOLD, all changes listed with date
   results.push(await t('contact info changed (phone) → HOLD', async () => {
+    const recentDetected = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString(); // 10 days ago
     const d = { ...CLEAN, fmcsaContactChange: {
-      recentChanges: [{ field_label: 'Phone', old_value: '(555) 111-2222', new_value: '(555) 999-0000', detected_at: '2026-10-15T14:00:00Z' }],
+      recentChanges: [{ field_label: 'Phone', old_value: '(555) 111-2222', new_value: '(555) 999-0000', detected_at: recentDetected }],
       mcs150Recent: false,
       mcs150Date:   null,
     }};
@@ -533,8 +534,9 @@ export async function runAll() {
   // 30. Contact info changed + MCS-150 recently updated → HOLD with MCS-150 in reason
   results.push(await t('contact info changed + MCS-150 recent → HOLD with MCS-150 note', async () => {
     const recentDate = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const recentDetected = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString(); // 10 days ago
     const d = { ...CLEAN, fmcsaContactChange: {
-      recentChanges: [{ field_label: 'Email', old_value: 'old@carrier.com', new_value: 'new@carrier.com', detected_at: '2026-10-15T14:00:00Z' }],
+      recentChanges: [{ field_label: 'Email', old_value: 'old@carrier.com', new_value: 'new@carrier.com', detected_at: recentDetected }],
       mcs150Recent: true,
       mcs150Date:   recentDate,
     }};
@@ -4228,7 +4230,8 @@ export async function runAll() {
       fmcsaLiabilityIsRequired: 'Y',
     };
 
-    // Mock supabase: cache row has the 2020-07-29 grant date, DLS is fresh
+    // Mock supabase: cache row has the 2020-07-29 grant date, loaded_at is fresh (under 48h)
+    const recentLoaded = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString(); // 6h ago
     const mockSupabase = {
       from(table) {
         const chain = {
@@ -4236,9 +4239,9 @@ export async function runAll() {
           eq()     { return chain; },
           maybeSingle() {
             if (table === 'fmcsa_authority_cache')
-              return Promise.resolve({ data: { dot_number: 3447652, earliest_grant_date: '2020-07-29', cached_at: '2026-12-09T06:00:00Z' } });
+              return Promise.resolve({ data: { dot_number: 3447652, earliest_grant_date: '2020-07-29', loaded_at: recentLoaded } });
             if (table === 'daily_load_status')
-              return Promise.resolve({ data: { last_verified_at: '2026-12-09T06:00:00Z' } });
+              return Promise.resolve({ data: { last_verified_at: recentLoaded } });
             return Promise.resolve({ data: null });
           },
         };
