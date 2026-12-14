@@ -1067,14 +1067,22 @@ async function checkWatchedCarrier(carrier, settings, tenantEmail, supabase, web
   }
 
   // RED or YELLOW — block the carrier and alert
-  const issues = [
-    ...result.reasons,
-    ...newOosInspections.map(i =>
-      `New OOS inspection: ${i.inspDate || '?'}, ${i.reportState || '?'}, ` +
-      `Level ${i.level || '?'} — ${vOos(i)} vehicle OOS, ${dOos(i)} driver OOS ` +
-      `(Report #${reportNum(i) || '?'})`
-    ),
-  ];
+  // Dedup: suppress vetting-reason categories already alerted on this watch.
+  // New-inspection detail lines always pass through (unique per report).
+  const dedupedReasons = filterDeduplicatedReasons(result.reasons, carrier.alerted_categories);
+  const inspectionLines = newOosInspections.map(i =>
+    `New OOS inspection: ${i.inspDate || '?'}, ${i.reportState || '?'}, ` +
+    `Level ${i.level || '?'} — ${vOos(i)} vehicle OOS, ${dOos(i)} driver OOS ` +
+    `(Report #${reportNum(i) || '?'})`
+  );
+  const issues = [...dedupedReasons, ...inspectionLines];
+
+  if (issues.length === 0) {
+    // All reason categories already alerted, no new inspections — skip
+    await supabase.from('watched_carriers').update(baseUpdate).eq('id', carrier.id);
+    console.log(`[MONITOR:WATCH] DOT ${carrier.dot_number} — all categories already alerted — no action`);
+    return;
+  }
 
   // Determine primary threshold type for the block record
   const hardBlockTruck  = parseFloat(settings.oosHardBlockTruck)  || 35;
@@ -1108,6 +1116,11 @@ async function checkWatchedCarrier(carrier, settings, tenantEmail, supabase, web
     violation_details: { newInspections, newOosInspections, carrierData, vettingResult: result },
   });
   if (blockErr) console.error('[MONITOR:WATCH] Block insert failed:', blockErr.message);
+
+  // Merge newly-alerted categories into the persisted set
+  const prevCats = Array.isArray(carrier.alerted_categories) ? carrier.alerted_categories : [];
+  const newCats  = dedupedReasons.map(categorizeReason);
+  baseUpdate.alerted_categories = [...new Set([...prevCats, ...newCats])];
 
   await supabase.from('watched_carriers').update(baseUpdate).eq('id', carrier.id);
 

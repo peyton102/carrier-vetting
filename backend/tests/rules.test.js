@@ -4435,6 +4435,28 @@ export async function runAll() {
     assert(deduped[0].includes('expired'), `should be the expired reason`);
   }));
 
+  // ── Watch dedup: same vetting reason on two runs → suppressed on second ─────
+  results.push(await t('watch-dedup: same vetting reason on two watch runs → suppressed on second', async () => {
+    // Run 1: OOS truck hard-block fires for the first time
+    const reasons1 = ['Vehicle OOS rate 40.0% exceeds hard limit of 35% — automatic REJECT, no override'];
+    const deduped1 = filterDeduplicatedReasons(reasons1, []);
+    assert(deduped1.length === 1, `watch run 1 should alert: got ${deduped1.length}`);
+
+    // After run 1, alerted_categories = ['oos_truck_hard']
+    // Run 2: same OOS issue, slightly different number (40.0% → 41.2%), same category
+    const reasons2 = ['Vehicle OOS rate 41.2% exceeds hard limit of 35% — automatic REJECT, no override'];
+    const deduped2 = filterDeduplicatedReasons(reasons2, ['oos_truck_hard']);
+    assert(deduped2.length === 0, `watch run 2 should suppress same category: got ${deduped2.length}`);
+  }));
+
+  // ── Watch dedup: escalation (OOS yellow → hard-block) re-alerts ────────────
+  results.push(await t('watch-dedup: escalation from OOS yellow to hard-block triggers second alert', async () => {
+    // After alerting on oos_truck_yellow, the OOS rate crosses the hard-block threshold
+    const reasons = ['Vehicle OOS rate 40.0% exceeds hard limit of 35% — automatic REJECT, no override'];
+    const deduped = filterDeduplicatedReasons(reasons, ['oos_truck_yellow']);
+    assert(deduped.length === 1, `escalation (yellow→hard) must re-alert: got ${deduped.length}`);
+  }));
+
   // ── SAFER cache: DB error → falls back to live fetch, no crash ──────────────
   results.push(await t('safer-cache: DB error falls back to live fetch, no crash', async () => {
     let fetchCount = 0;
