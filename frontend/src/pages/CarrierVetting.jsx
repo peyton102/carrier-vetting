@@ -330,6 +330,7 @@ export default function CarrierVetting({ settings }) {
   const [lookingUp,    setLookingUp]    = useState(false);
   const [lookupErr,    setLookupErr]    = useState('');
   const [swErr,        setSwErr]        = useState('');
+  const [swNotConnected, setSwNotConnected] = useState(false); // true when tenant has no SW keys
   const [swDrugAlcohol, setSwDrugAlcohol] = useState(null); // { value: bool|null, source: string }
   const [basicDataSufficiency, setBasicDataSufficiency] = useState({}); // per-BASIC FMCSA data sufficiency
   const [inspSourceMeta, setInspSourceMeta] = useState(null); // dual-source OOS/insp metadata
@@ -377,6 +378,7 @@ export default function CarrierVetting({ settings }) {
       setFieldSources({});
       setLookupErr('');
       setSwErr('');
+      setSwNotConnected(false);
       setSwDrugAlcohol(null);
       setBasicDataSufficiency({});
       setInspSourceMeta(null);
@@ -504,6 +506,7 @@ export default function CarrierVetting({ settings }) {
     if (!dot) return setLookupErr('Enter a DOT number first.');
     setLookupErr('');
     setSwErr('');
+    setSwNotConnected(false);
     setFmcsaCannotVerify(false);
     setFmcsaLastAttemptAt(null);
     setBlockInfo(null);
@@ -529,6 +532,7 @@ export default function CarrierVetting({ settings }) {
       } else if (data.fmcsa) {
         applyServerMerged(data);
         if (data.swNotConnected) {
+          setSwNotConnected(true);
           setSwErr('BASIC scores, cargo insurance, and drug/alcohol data not available');
         }
       }
@@ -547,6 +551,7 @@ export default function CarrierVetting({ settings }) {
     if (!mc) return setLookupErr('Enter an MC number first.');
     setLookupErr('');
     setSwErr('');
+    setSwNotConnected(false);
     setFmcsaCannotVerify(false);
     setFmcsaLastAttemptAt(null);
     setBlockInfo(null);
@@ -568,6 +573,7 @@ export default function CarrierVetting({ settings }) {
       } else if (data.fmcsa) {
         applyServerMerged(data);
         if (data.swNotConnected) {
+          setSwNotConnected(true);
           setSwErr('BASIC scores, cargo insurance, and drug/alcohol data not available');
         }
 
@@ -801,6 +807,7 @@ export default function CarrierVetting({ settings }) {
     setFieldSources({});
     setLookupErr('');
     setSwErr('');
+    setSwNotConnected(false);
     setSwDrugAlcohol(null);
     setBasicDataSufficiency({});
     setInspSourceMeta(null);
@@ -1005,7 +1012,7 @@ export default function CarrierVetting({ settings }) {
 
       {swErr && !swData && fmcsaData && (
         <div style={s.swWarnBanner}>
-          <strong style={{ color: '#fbbf24' }}>Data source unavailable:</strong>{' '}
+          <strong style={{ color: '#fbbf24' }}>{swNotConnected ? 'Data source unavailable:' : 'SaferWatch unavailable:'}</strong>{' '}
           <span style={{ color: '#fbbf24' }}>{swErr}</span>
           <div style={{ marginTop: 6, color: '#fbbf24' }}>
             BASIC scores, insurance amounts, and OOS rates require manual entry.

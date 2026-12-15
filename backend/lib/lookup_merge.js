@@ -316,7 +316,7 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
     // SW not available
     serverFields.swNotConnected = swNotConnected;
     serverFields.swErr = swNotConnected
-      ? 'SaferWatch not connected — add your keys in Settings to enable BASIC scores and insurance data'
+      ? 'BASIC scores, cargo insurance, and drug/alcohol data not available — add data source keys in Settings'
       : (sw?.error ?? 'SaferWatch lookup failed — manual entry required for BASIC scores and insurance');
   }
 

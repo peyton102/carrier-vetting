@@ -2660,7 +2660,7 @@ export async function runAll() {
     const fmcsa = { filledFields: ['carrierName', 'dotNumber'], carrierName: 'Test', dotNumber: '123' };
     const { serverFields } = mergeResults({ fmcsa, sw: null, insurance: null, chameleon: null, swNotConnected: true });
     assert(serverFields.swNotConnected === true, `swNotConnected should be true, got ${serverFields.swNotConnected}`);
-    assert(/not connected/i.test(serverFields.swErr), `swErr should mention not connected, got ${serverFields.swErr}`);
+    assert(/not available|data source/i.test(serverFields.swErr), `swErr should mention data unavailable, got ${serverFields.swErr}`);
   }));
 
   results.push(await t('mergeResults: swNotConnected=false when SW available', () => {
