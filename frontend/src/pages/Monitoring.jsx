@@ -58,7 +58,7 @@ const s = {
   },
 };
 
-export default function Monitoring() {
+export default function Monitoring({ hasSw }) {
   const [loads,    setLoads]    = useState([]);
   const [alerts,   setAlerts]   = useState([]);
   const [loading,  setLoading]  = useState(true);
@@ -177,7 +177,7 @@ export default function Monitoring() {
       <p style={s.sub}>
         Active loads are re-checked every {' '}
         <strong style={{ color: '#94a3b8' }}>4 hours</strong>
-        {' '}via FMCSA + SaferWatch. Any status change triggers an email alert.
+        {' '}via FMCSA{hasSw ? ' + SaferWatch' : ''}. Any status change triggers an email alert.
       </p>
 
       {/* ── Unacknowledged alerts ── */}
@@ -226,7 +226,7 @@ export default function Monitoring() {
         </div>
         {checking && (
           <p style={{ fontSize: 12, color: '#64748b', marginBottom: 10 }}>
-            Re-checking all active loads against FMCSA + SaferWatch. This may take a few seconds…
+            Re-checking all active loads against FMCSA{hasSw ? ' + SaferWatch' : ''}. This may take a few seconds…
           </p>
         )}
 

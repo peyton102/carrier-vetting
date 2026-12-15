@@ -3,131 +3,132 @@
   "288155": {
     "name": "DAYBREAK EXPRESS INC",
     "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"],
-               "pdfContains": ["At least since 12/04/2000", "Estimated, FMCSA SMS Nov 2026", "SaferWatch not connected. BASICs and drug/alcohol estimated from FMCSA SMS data; cargo insurance not reviewed.", "informational only, not used in verdict", "FMCSA live (liability), cargo not reviewed (SaferWatch not connected)", "Not reviewed (SaferWatch not connected)"],
-               "pdfNotContains": ["(Torevez)", "could not be retrieved"] },
+               "pdfContains": ["At least since 12/04/2000", "Estimated, FMCSA SMS Nov 2026", "BASICs and drug/alcohol estimated from FMCSA SMS data; cargo insurance not reviewed.", "informational only, not used in verdict", "FMCSA live (liability), cargo not reviewed (not in FMCSA public data)", "Not reviewed (not in FMCSA public data)"],
+               "pdfNotContains": ["(Torevez)", "could not be retrieved", "SaferWatch"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "338323": {
     "name": "JOHN R ANDERSON TRUCKING INC",
-    "no-sw": { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections"] },
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections"] }
   },
   "461082": {
     "name": "FREERKSEN TRUCKING INC",
-    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] },
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "1204353": {
     "name": "JELEN'S TRANSPORTATION INC",
-    "no-sw": { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections"] },
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections"] }
   },
   "1835635": {
     "name": "GLOBE LOGISTICS INC",
-    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] },
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "1887601": {
     "name": "BLUE PARROT TRANSPORT INC",
     "no-sw": { "verdict": "HOLD", "keyReasons": ["no grant date in FMCSA records"],
                "pdfContains": ["No percentile (FMCSA insufficient data, not ranked)"],
-               "pdfNotContains": ["0.00% (Estimated", "FMCSA did not respond"] },
+               "pdfNotContains": ["0.00% (Estimated", "FMCSA did not respond", "SaferWatch", "Unsafe Driving BASIC: Not reviewed"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "1967437": {
     "name": "ZDS INTERNATIONAL INC",
-    "no-sw": { "verdict": "REJECT", "keyReasons": ["Ghost-carrier pattern"] },
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["Ghost-carrier pattern"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "REJECT", "keyReasons": ["Ghost-carrier pattern"] }
   },
   "2123265": {
     "name": "BROTHERS TRANSPORT LLC",
-    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] },
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "2405573": {
     "name": "AFC TRANSPORT INC",
-    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] },
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "2640993": {
     "name": "GULLY TRANSPORT LLC",
-    "no-sw": { "verdict": "REJECT", "keyReasons": ["Liability insurance cancelled", "Driver OOS rate 7.1% exceeds the 7% hard limit", "Hours of Service BASIC 72%"], "pdfContains": ["Fatal: 0", "!! CANCELLED 06/13/2026, no replacement on file. Not valid coverage", "SAFER (as of 11/24/2026)"] },
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["Liability insurance cancelled", "Driver OOS rate 7.1% exceeds the 7% hard limit", "Hours of Service BASIC 72%"], "pdfContains": ["Fatal: 0", "!! CANCELLED 06/13/2026, no replacement on file. Not valid coverage", "SAFER (as of 11/24/2026)"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "REJECT", "keyReasons": ["Auto liability $0 is below the federal minimum", "Driver OOS rate 7.1% exceeds the 7% hard limit", "Hours of Service BASIC 72%"], "pdfContains": ["$0", "Fatal: 0"] }
   },
   "2872911": {
     "name": "TSK SERVICES INC",
-    "no-sw": { "verdict": "HOLD", "keyReasons": ["no phone number found", "0 vehicle inspections"] },
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["no phone number found", "0 vehicle inspections"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "HOLD", "keyReasons": ["no phone number found", "0 vehicle inspections"] }
   },
   "2939905": {
     "name": "UGN LOGISTICS INC",
-    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] },
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "3050833": {
     "name": "HMD LLC",
-    "no-sw": { "verdict": "REJECT", "keyReasons": ["Drug/alcohol violation"] },
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["Drug/alcohol violation"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "REJECT", "keyReasons": ["Drug/alcohol violation"] }
   },
   "3139785": {
     "name": "AZURION LOGISTICS INC",
-    "no-sw": { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections"] },
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections"] }
   },
   "3174273": {
     "name": "DMF TRUCKING INC",
-    "no-sw": { "verdict": "REJECT", "keyReasons": ["Ghost-carrier pattern"] },
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["Ghost-carrier pattern"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "REJECT", "keyReasons": ["Ghost-carrier pattern"] }
   },
   "3191457": {
     "name": "ABS TRANSPORTATION INC",
-    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] },
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "3447652": {
     "name": "W A BRAXTON & SONS TRANSPORT LLC",
-    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] },
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "4023986": {
     "name": "VICTOR TUI",
-    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] },
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
   },
   "4409898": {
     "name": "ALIDADE EXPRESS INC",
-    "no-sw": { "verdict": "REJECT", "keyReasons": ["Not Authorized", "active federal Out-of-Service order", "Ghost-carrier pattern"] },
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["Not Authorized", "active federal Out-of-Service order", "Ghost-carrier pattern"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "REJECT", "keyReasons": ["Not Authorized", "active federal Out-of-Service order", "Ghost-carrier pattern"], "fieldSources": { "authorityStatus": "fmcsa" }, "pdfContains": ["Not Authorized (FMCSA)"], "pdfNotContains": ["Not Authorized (SW)", "EDITED by dispatcher"] }
   },
   "4494929": {
     "name": "KARELIA FREIGHT LLC",
     "no-sw": { "verdict": "HOLD", "keyReasons": ["suspension notice served", "Authority age"],
-               "overrideTest": { "pdfContains": ["Original Verdict: HOLD", "MANAGER OVERRIDE", "Golden Test Manager"] } },
+               "overrideTest": { "pdfContains": ["Original Verdict: HOLD", "MANAGER OVERRIDE", "Golden Test Manager"] },
+               "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "HOLD", "keyReasons": ["suspension notice served", "Authority age", "mileage"] }
   },
   "2405573_conditional": {
     "name": "AFC TRANSPORT INC (synthetic: Conditional rating)",
-    "no-sw": { "verdict": "REJECT", "keyReasons": ["FMCSA safety rating is Conditional"], "fieldSources": { "safetyRating": "fmcsa" } },
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["FMCSA safety rating is Conditional"], "fieldSources": { "safetyRating": "fmcsa" }, "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "REJECT", "keyReasons": ["FMCSA safety rating is Conditional"], "fieldSources": { "safetyRating": "fmcsa" } }
   },
   "2405573_conditional_swblank": {
     "name": "AFC TRANSPORT INC (synthetic: FMCSA Conditional, SW blank — the actual bug)",
-    "no-sw": { "verdict": "REJECT", "keyReasons": ["FMCSA safety rating is Conditional"], "fieldSources": { "safetyRating": "fmcsa" } },
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["FMCSA safety rating is Conditional"], "fieldSources": { "safetyRating": "fmcsa" }, "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "REJECT", "keyReasons": ["FMCSA safety rating is Conditional"], "fieldSources": { "safetyRating": "fmcsa" } }
   },
   "2405573_unsatisfactory": {
     "name": "AFC TRANSPORT INC (synthetic: Unsatisfactory rating)",
-    "no-sw": { "verdict": "REJECT", "keyReasons": ["FMCSA safety rating is Unsatisfactory"], "fieldSources": { "safetyRating": "fmcsa" } },
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["FMCSA safety rating is Unsatisfactory"], "fieldSources": { "safetyRating": "fmcsa" }, "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "REJECT", "keyReasons": ["FMCSA safety rating is Unsatisfactory"], "fieldSources": { "safetyRating": "fmcsa" } }
   },
   "4573287": {
     "name": "NACE TOWING LLC",
-    "no-sw": { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections", "Authority age"] },
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections", "Authority age"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "HOLD", "keyReasons": ["0 vehicle inspections", "Authority age"] }
   },
   "500908": {
     "name": "TERRY G KILBY",
-    "no-sw": { "verdict": "HOLD", "keyReasons": ["vehicle inspection", "minimum"] },
+    "no-sw": { "verdict": "HOLD", "keyReasons": ["vehicle inspection", "minimum"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "REJECT", "keyReasons": ["Unsafe Driving BASIC 63%"] }
   }
 }

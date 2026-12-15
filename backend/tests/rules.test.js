@@ -2629,8 +2629,8 @@ export async function runAll() {
     // should still enter BASICs manually or accept the hold). NOT a RED reject.
     assert(r.verdict === 'HOLD', `should HOLD (not REJECT), got ${r.verdict}`);
     assert(r.tier === 'YELLOW', `tier should be YELLOW, got ${r.tier}`);
-    const noteFound = r.notes.some(n => /SaferWatch not connected/i.test(n));
-    assert(noteFound, `should have SW-not-connected note, got notes: ${JSON.stringify(r.notes)}`);
+    const noteFound = r.notes.some(n => /BASIC scores.*were not reviewed|cargo insurance not reviewed/i.test(n));
+    assert(noteFound, `should have data-unavailable note, got notes: ${JSON.stringify(r.notes)}`);
     const pdfErr = await checkPdf(data, r);
     assert(!pdfErr, `PDF error: ${pdfErr}`);
   }));
@@ -2652,8 +2652,8 @@ export async function runAll() {
 
   results.push(await t('SW connected: no swNotConnected note', async () => {
     const r = runVettingRules(CLEAN, CFG);
-    const noteFound = r.notes.some(n => /SaferWatch not connected/i.test(n));
-    assert(!noteFound, 'should NOT have SW-not-connected note when SW is connected');
+    const noteFound = r.notes.some(n => /BASIC scores.*were not reviewed|cargo insurance not reviewed/i.test(n));
+    assert(!noteFound, 'should NOT have data-unavailable note when SW is connected');
   }));
 
   results.push(await t('mergeResults: swNotConnected flag propagated to serverFields', () => {

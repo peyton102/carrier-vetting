@@ -245,9 +245,9 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
 
   // ── Source availability notes ─────────────────────────────────────────────
   if (d.swNotConnected && !d.smsIsEstimated) {
-    notes.push('SaferWatch not connected — BASIC scores, cargo insurance, and drug/alcohol data were not reviewed');
+    notes.push('BASIC scores, cargo insurance, and drug/alcohol data were not reviewed');
   } else if (d.swNotConnected && d.smsIsEstimated) {
-    notes.push('SaferWatch not connected — cargo insurance not reviewed');
+    notes.push('Cargo insurance not reviewed (not in FMCSA public data)');
   }
   const srcErr = d.sourceErrors ?? {};
   if (srcErr.safer) {

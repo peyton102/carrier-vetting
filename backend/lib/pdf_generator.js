@@ -178,14 +178,14 @@ export function generateVettingPDF(opts) {
     dataRow(doc, L, W, 'MC Number (display only)',     d.mcNumber);
     dataRow(doc, L, W, `Times used by ${name}`,        String(timesUsed));
 
-    // ── SaferWatch not connected banner ──────────────────────────────────────
+    // ── Data-source limitation banner ──────────────────────────────────────
     if (d.swNotConnected) {
       doc.moveDown(0.3);
       const swBannerY = doc.y;
       doc.rect(L, swBannerY, W, 20).fill('#fef3c7');
       const bannerText = d.smsIsEstimated
-        ? 'SaferWatch not connected. BASICs and drug/alcohol estimated from FMCSA SMS data; cargo insurance not reviewed.'
-        : 'SaferWatch: not connected \u2014 BASIC scores, cargo insurance, and drug/alcohol data not available for this lookup';
+        ? 'BASICs and drug/alcohol estimated from FMCSA SMS data; cargo insurance not reviewed.'
+        : 'BASIC scores, cargo insurance, and drug/alcohol data not available for this lookup';
       doc.fontSize(8).font('Helvetica-Bold').fillColor(C.yellow)
          .text(bannerText, L + 6, swBannerY + 6, { width: W - 12, align: 'center' });
       doc.y = swBannerY + 24;
@@ -284,7 +284,7 @@ export function generateVettingPDF(opts) {
     if (d.swNotConnected && cargoVal == null) {
       _twoColRow(doc, L, W,
         'Helvetica-Bold', C.darkgray, `Cargo Insurance (min $${fmtMoney(cfg.cargoMin)}):`,
-        'Helvetica-Oblique', C.gray, 'Not reviewed (SaferWatch not connected)');
+        'Helvetica-Oblique', C.gray, 'Not reviewed (not in FMCSA public data)');
     } else {
       dataRow(doc, L, W, `Cargo Insurance (min $${fmtMoney(cfg.cargoMin)})`, cargoVal, src('cargoInsurance'));
     }
@@ -312,7 +312,7 @@ export function generateVettingPDF(opts) {
       doc.moveDown(0.2);
     } else if (d.swNotConnected) {
       doc.fontSize(8).font('Helvetica-Oblique').fillColor(C.gray)
-         .text('Insurance data: FMCSA live (liability), cargo not reviewed (SaferWatch not connected)', L, doc.y, { width: W });
+         .text('Insurance data: FMCSA live (liability), cargo not reviewed (not in FMCSA public data)', L, doc.y, { width: W });
       doc.moveDown(0.2);
     } else {
       doc.fontSize(8).font('Helvetica-Oblique').fillColor(C.gray)
@@ -337,7 +337,7 @@ export function generateVettingPDF(opts) {
       if (d.swNotConnected && isNull) {
         _twoColRow(doc, L, W,
           'Helvetica-Bold', C.darkgray, 'Drug/Alcohol Violation (24mo):',
-          'Helvetica-Oblique', C.gray, 'Not reviewed (SaferWatch not connected)');
+          'Helvetica-Oblique', C.gray, 'Not reviewed (not in FMCSA public data)');
       } else {
         const drugSrc = isNull
           ? null
@@ -353,14 +353,14 @@ export function generateVettingPDF(opts) {
     // Helper: render BASIC row with appropriate message when SW absent and no data.
     // Four cases for null/empty:
     //   1. SMS present + BASIC is SMS-computable but null → "No percentile (FMCSA insufficient data, not ranked)"
-    //   2. SMS present but BASIC not SMS-computable (Crash Indicator, VDO, Hazmat) → "Not reviewed (SaferWatch not connected)"
-    //   3. No SMS, SW not connected → "Not reviewed (SaferWatch not connected)"
+    //   2. SMS present but BASIC not SMS-computable (Crash Indicator, VDO, Hazmat) → "Not reviewed (not in FMCSA public data)"
+    //   3. No SMS, SW not connected → "Not reviewed (not in FMCSA public data)"
     //   4. SW connected or value present → normal basicRow (shows "Not reviewed (no data)" for null)
     const swNcBasic = (label, val, threshold, srcLabel, zeroNote, smsComputable = true) => {
       if (d.swNotConnected && (val == null || val === '')) {
         const text = (d.smsIsEstimated && smsComputable)
           ? 'No percentile (FMCSA insufficient data, not ranked)'
-          : 'Not reviewed (SaferWatch not connected)';
+          : 'Not reviewed (not in FMCSA public data)';
         _twoColRow(doc, L, W,
           'Helvetica-Bold', C.darkgray, `${label}:`,
           'Helvetica-Oblique', C.gray, text);
@@ -680,10 +680,20 @@ export function generateVettingPDF(opts) {
     }
 
     // ── Data gaps section ─────────────────────────────────────────────────────
+    // BASICs that are SMS-computable: when smsIsEstimated + null value, the BASIC
+    // row already shows "No percentile (FMCSA insufficient data, not ranked)" —
+    // listing them again in Data Gaps as "Not reviewed (no data)" is misleading.
+    const SMS_COMPUTABLE_BASICS = new Set([
+      'unsafeDrivingBasic', 'hosBasic', 'vehicleMaintenanceBasic',
+      'controlledSubstancesBasic', 'driverFitnessBasic',
+    ]);
     const drugAlcoholBlank = d.drugAlcoholViolation === null || d.drugAlcoholViolation === undefined;
     const gapFields = REVIEWABLE_FIELDS.filter(([key]) => {
       const v = d[key];
-      return v == null || v === '';
+      if (v != null && v !== '') return false;
+      // Skip SMS-computable BASICs when SMS data is present (they show "No percentile" instead)
+      if (d.smsIsEstimated && SMS_COMPUTABLE_BASICS.has(key)) return false;
+      return true;
     });
     if (drugAlcoholBlank) {
       gapFields.unshift(['drugAlcoholViolation', 'Drug/Alcohol Violation (24 months)']);

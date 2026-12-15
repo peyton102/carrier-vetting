@@ -314,6 +314,7 @@ export default function App() {
   const [ready,    setReady]    = useState(false);
   const [settings, setSettings] = useState(null);
   const [swReady,  setSwReady]  = useState(null); // null=loading, true=ok, false=setup needed
+  const [hasSw,    setHasSw]    = useState(false); // true only when SW keys are configured (not just skipped)
 
   useEffect(() => {
     fetch('/api/me')
@@ -337,7 +338,10 @@ export default function App() {
     if (user.isCanceled) { setSwReady(true); return; }
     fetch('/api/credentials/saferwatch')
       .then(r => r.ok ? r.json() : null)
-      .then(d => setSwReady(d?.configured === true || d?.skipped === true))
+      .then(d => {
+        setSwReady(d?.configured === true || d?.skipped === true);
+        setHasSw(d?.configured === true);
+      })
       .catch(() => setSwReady(false));
   }, [user]);
 
@@ -442,7 +446,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<Navigate to="/vetting" replace />} />
           <Route path="/vetting"      element={<CarrierVetting settings={settings} />} />
-          <Route path="/monitoring"   element={<Monitoring />} />
+          <Route path="/monitoring"   element={<Monitoring hasSw={hasSw} />} />
           <Route path="/certificates" element={<Certificates />} />
           <Route path="/used-carriers" element={<UsedCarriers />} />
           <Route path="/pickup"       element={<Pickup />} />

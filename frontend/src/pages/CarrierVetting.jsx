@@ -529,7 +529,7 @@ export default function CarrierVetting({ settings }) {
       } else if (data.fmcsa) {
         applyServerMerged(data);
         if (data.swNotConnected) {
-          setSwErr('SaferWatch not connected — BASIC scores, cargo insurance, and drug/alcohol data not available');
+          setSwErr('BASIC scores, cargo insurance, and drug/alcohol data not available');
         }
       }
 
@@ -568,7 +568,7 @@ export default function CarrierVetting({ settings }) {
       } else if (data.fmcsa) {
         applyServerMerged(data);
         if (data.swNotConnected) {
-          setSwErr('SaferWatch not connected — BASIC scores, cargo insurance, and drug/alcohol data not available');
+          setSwErr('BASIC scores, cargo insurance, and drug/alcohol data not available');
         }
 
         const dot = data.fmcsa.dotNumber;
@@ -1005,7 +1005,7 @@ export default function CarrierVetting({ settings }) {
 
       {swErr && !swData && fmcsaData && (
         <div style={s.swWarnBanner}>
-          <strong style={{ color: '#fbbf24' }}>SaferWatch unavailable:</strong>{' '}
+          <strong style={{ color: '#fbbf24' }}>Data source unavailable:</strong>{' '}
           <span style={{ color: '#fbbf24' }}>{swErr}</span>
           <div style={{ marginTop: 6, color: '#fbbf24' }}>
             BASIC scores, insurance amounts, and OOS rates require manual entry.
