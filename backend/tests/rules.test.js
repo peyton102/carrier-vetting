@@ -4499,5 +4499,47 @@ export async function runAll() {
     }
   }));
 
+  // ── No-SW monitoring: reasons/warnings/notes must never contain "SaferWatch" ──
+  results.push(await t('monitoring: no-SW tenant alert output never contains SaferWatch', async () => {
+    // Simulate a no-SW monitoring snapshot (sw=null, no SMS)
+    const fmcsaSnap = {
+      carrierName: 'NO-SW TEST CARRIER', authorityStatus: 'Active-Common',
+      safetyRating: 'None/Unrated', powerUnits: '5', inspections24mo: '10',
+      driverInspections24mo: '8', truckOosPct: '10.00', driverOosPct: '5.00',
+      nationalAvgTruckOos: '20', nationalAvgDriverOos: '5',
+      activeFederalOOS: false, hasBrokerAuthority: false, fmcsaPhone: '5551234567',
+      fmcsaLiabilityOnFile: 1000000, fmcsaLiabilityRequired: 750000, fmcsaLiabilityIsRequired: 'Y',
+    };
+    const mockSupa = {
+      from() {
+        const chain = {
+          select() { return chain; }, eq() { return chain; },
+          limit() { return chain; }, upsert() { return Promise.resolve({ data: null }); },
+          maybeSingle() { return Promise.resolve({ data: null }); },
+          then(resolve) { return Promise.resolve({ data: [] }).then(resolve); },
+        };
+        return chain;
+      },
+    };
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => `
+      <TABLE summary="Inspections">
+        <TR><TH SCOPE="ROW">Inspections</TH><TD>10</TD><TD>8</TD></TR>
+        <TR><TH SCOPE="ROW">Out of Service</TH><TD>1</TD><TD>0</TD></TR>
+        <TR><TH SCOPE="ROW">Out of Service %</TH><TD>10.0</TD><TD>5.0</TD></TR>
+      </TABLE>` });
+    try {
+      const snap = await buildCarrierSnapshot('8888888', fmcsaSnap, null, {}, mockSupa, null, {});
+      // Mark as no-SW (same as lookup_merge does for tenants without SW keys)
+      snap.swNotConnected = true;
+      const result = runVettingRules(snap, CFG);
+      const allText = [...result.reasons, ...result.warnings, ...(result.notes || [])].join(' | ');
+      assert(!/SaferWatch/i.test(allText),
+        `no-SW monitoring output must not mention SaferWatch: ${allText}`);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }));
+
   return results;
 }
