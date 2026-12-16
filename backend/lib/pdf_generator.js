@@ -537,7 +537,7 @@ export function generateVettingPDF(opts) {
       const inspFromSwFallback = inspAutoLabel && /SaferWatch/.test(inspAutoLabel);
       const inspSrcLabel = inspFromSwFallback
         ? inspAutoLabel
-        : (d.saferSnapshotDate ? `SAFER (as of ${d.saferSnapshotDate})` : src('inspections24mo'));
+        : (d.saferSnapshotDate ? `SAFER (as of ${fmtDate(d.saferSnapshotDate)})` : src('inspections24mo'));
       const veh = d.inspections24mo       != null && d.inspections24mo       !== '' ? String(d.inspections24mo)       : null;
       const drv = d.driverInspections24mo != null && d.driverInspections24mo !== '' ? String(d.driverInspections24mo) : null;
       const inspDisplay = (veh || drv)

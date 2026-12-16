@@ -19,6 +19,14 @@ function parseDate(s) {
   return null;
 }
 
+// Format a date string as MM/DD/YYYY for display; passthrough if already in that format.
+function fmtDate(v) {
+  if (!v) return v;
+  const s = String(v);
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[2]}/${m[3]}/${m[1]}` : s;
+}
+
 // Fields whose values come from lookup sources and must never be taken from the browser.
 // Scalar fields (strings/numbers/booleans) end up in auto_filled + _autoFilled (PDF edit notes).
 // Complex fields (arrays/objects) go into server_fields and are applied verbatim.
@@ -158,14 +166,14 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
   let oosWinLabel;
   if (useSafer) {
     oosWinLabel = saferSnapshotDate
-      ? `SAFER (as of ${saferSnapshotDate})`
+      ? `SAFER (as of ${fmtDate(saferSnapshotDate)})`
       : 'FMCSA (QCMobile — no snapshot date)';
   } else {
     oosWinLabel = swDate ? `SaferWatch (as of ${swDate})` : 'SaferWatch';
   }
   const oosAltLabel = useSafer
     ? (swDate ? `SaferWatch (as of ${swDate}, older)` : (swOk ? 'SaferWatch (no date, older)' : null))
-    : (saferSnapshotDate ? `SAFER (as of ${saferSnapshotDate}, older)` : null);
+    : (saferSnapshotDate ? `SAFER (as of ${fmtDate(saferSnapshotDate)}, older)` : null);
 
   if (winTruckOos  != null) setScalar('truckOosPct',  winTruckOos,  useSafer ? 'fmcsa' : 'saferwatch', oosWinLabel);
   if (winDriverOos != null) setScalar('driverOosPct', winDriverOos, useSafer ? 'fmcsa' : 'saferwatch', oosWinLabel);

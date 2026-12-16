@@ -2247,3 +2247,70 @@ export async function refreshAuthorityCache(supabase) {
     throw e;
   }
 }
+
+// ── Census cache refresh ─────────────────────────────────────────────────────
+// Refreshes chameleon_cache with v5 census data (including email) for every DOT
+// on an active load, watched carrier, or vetted in the last 90 days.
+// This ensures the email identity check can fall back to cached census data
+// when the live Socrata call fails at vetting time.
+const CC_DS = 'az4n-8mr2';
+
+export async function refreshCensusCache(supabase) {
+  console.log('[CENSUS-CACHE] Starting census cache refresh…');
+  const cutoff90 = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
+
+  const [loadsRes, watchRes, logsRes] = await Promise.all([
+    supabase.from('monitored_loads').select('dot_number').is('delivered_at', null),
+    supabase.from('watched_carriers').select('dot_number').eq('is_active', true),
+    supabase.from('vetting_logs').select('dot_number').gte('created_at', cutoff90),
+  ]);
+
+  const dotSet = new Set();
+  for (const r of (loadsRes.data ?? []))  if (r.dot_number) dotSet.add(String(r.dot_number));
+  for (const r of (watchRes.data ?? []))  if (r.dot_number) dotSet.add(String(r.dot_number));
+  for (const r of (logsRes.data ?? []))   if (r.dot_number) dotSet.add(String(r.dot_number));
+  const dots = [...dotSet];
+  console.log(`[CENSUS-CACHE] ${dots.length} unique DOTs to refresh`);
+  if (!dots.length) return;
+
+  let updated = 0, errors = 0;
+  for (let i = 0; i < dots.length; i += 10) {
+    const batch = dots.slice(i, i + 10);
+    const results = await Promise.allSettled(batch.map(async (dot) => {
+      const url = `${SOCRATA_BASE}/${CC_DS}.json?${new URLSearchParams({
+        '$where': `dot_number=${dot}`,
+        '$select': 'dot_number,legal_name,phone,email_address,company_officer_1,company_officer_2,phy_street,phy_city,phy_state,safety_rating,mcs150_date',
+        '$limit': '1',
+      })}`;
+      const res = await socrataFetch(url, { mode: 'cron', timeoutMs: 15_000, tag: '[CENSUS-CACHE]', label: `DOT ${dot}` });
+      if (!res) return null; // socrataFetch returns null with fatal:false — but we use cron mode which throws
+      const rows = await res.json();
+      if (!Array.isArray(rows) || !rows.length) return null;
+      const self = rows[0];
+      const now = new Date().toISOString();
+      await supabase.from('chameleon_cache').upsert({
+        dot_number: dot,
+        pulled_at: now,
+        result: {
+          cacheVersion:           5,
+          notReviewed:            false,
+          matches:                [],
+          selfEnforcement:        [],
+          fmcsaRegisteredEmail:   self.email_address || null,
+          fmcsaRegisteredPhone:   self.phone || null,
+          fmcsaRegisteredAddress: (self.phy_street && self.phy_city && self.phy_state)
+            ? `${self.phy_street}, ${self.phy_city}, ${self.phy_state}` : null,
+          contactChange:          null,
+          enforcementTablesLoadedAt: null,
+        },
+      }, { onConflict: 'dot_number' });
+      return true;
+    }));
+    for (const r of results) {
+      if (r.status === 'fulfilled' && r.value) updated++;
+      else if (r.status === 'rejected') errors++;
+    }
+    if (i + 10 < dots.length) await new Promise(r => setTimeout(r, 1000));
+  }
+  console.log(`[CENSUS-CACHE] Done — ${updated} updated, ${errors} errors, ${dots.length - updated - errors} no CC row`);
+}

@@ -4,7 +4,7 @@
 import { runVettingRules, DEFAULT_SETTINGS, classifyEmailMatch } from '../lib/rules_engine.js';
 import { generateVettingPDF } from '../lib/pdf_generator.js';
 import { mergeResults, applyToSubmission, detectEdits, validateLookupRow, applyStricterEdits } from '../lib/lookup_merge.js';
-import { refreshInsuranceCancellations, refreshOosOrders, refreshSaferRevocations, refreshMotusSuspensions, runPostRefreshChecks, withLoadTimeout, isDeliveryWithin8Hours, filterAlertableReasons, filterDeduplicatedReasons, normalizeInsurerName, buildCarrierSnapshot } from '../lib/monitor.js';
+import { refreshInsuranceCancellations, refreshOosOrders, refreshSaferRevocations, refreshMotusSuspensions, runPostRefreshChecks, refreshCensusCache, withLoadTimeout, isDeliveryWithin8Hours, filterAlertableReasons, filterDeduplicatedReasons, normalizeInsurerName, buildCarrierSnapshot } from '../lib/monitor.js';
 import { fmcsaMcLookup, parseSaferInspections, extractGrantDate, fetchSocrataGrantDate } from '../routes/fmcsa.js';
 import { fetchInsuranceHistory } from '../routes/insurance.js';
 import { fetchSaferCached } from '../lib/safer_cache.js';
@@ -4536,6 +4536,150 @@ export async function runAll() {
       const allText = [...result.reasons, ...result.warnings, ...(result.notes || [])].join(' | ');
       assert(!/SaferWatch/i.test(allText),
         `no-SW monitoring output must not mention SaferWatch: ${allText}`);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }));
+
+  // ── SAFER cache date normalization — ISO→MM/DD/YYYY ─────────────────────
+  results.push(await t('SAFER cache: ISO date in DB row → normalized to MM/DD/YYYY', async () => {
+    const isoRow = {
+      vehicle_insp:        10,
+      driver_insp:         5,
+      vehicle_oos_pct:     '5.00',
+      driver_oos_pct:      '2.00',
+      vehicle_oos_insp:    1,
+      driver_oos_insp:     0,
+      safer_snapshot_date: '2026-11-24',  // ISO, as Postgres returns it
+      safer_extra:         { phone: '(555) 123-4567', crashes: null, oos: null, mileage: null },
+      fetched_at:          new Date().toISOString(),
+    };
+    const mockSupa = {
+      from() {
+        return {
+          select() { return this; },
+          eq()     { return this; },
+          maybeSingle() { return Promise.resolve({ data: isoRow }); },
+          upsert()      { return Promise.resolve({ data: null, error: null }); },
+        };
+      },
+    };
+    const result = await fetchSaferCached('9999999', { supabase: mockSupa });
+    assert(result.snapshotDate === '11/24/2026',
+      `snapshotDate should be "11/24/2026", got "${result.snapshotDate}"`);
+  }));
+
+  // ── SAFER cache date: MM/DD/YYYY passthrough (text column) ──────────────
+  results.push(await t('SAFER cache: MM/DD/YYYY date in DB row → passthrough unchanged', async () => {
+    const mdyRow = {
+      vehicle_insp:        10,
+      driver_insp:         5,
+      vehicle_oos_pct:     '5.00',
+      driver_oos_pct:      '2.00',
+      vehicle_oos_insp:    1,
+      driver_oos_insp:     0,
+      safer_snapshot_date: '11/24/2026',
+      safer_extra:         { phone: '', crashes: null, oos: null, mileage: null },
+      fetched_at:          new Date().toISOString(),
+    };
+    const mockSupa = {
+      from() {
+        return {
+          select() { return this; },
+          eq()     { return this; },
+          maybeSingle() { return Promise.resolve({ data: mdyRow }); },
+          upsert()      { return Promise.resolve({ data: null, error: null }); },
+        };
+      },
+    };
+    const result = await fetchSaferCached('9999998', { supabase: mockSupa });
+    assert(result.snapshotDate === '11/24/2026',
+      `snapshotDate should be "11/24/2026", got "${result.snapshotDate}"`);
+  }));
+
+  // ── OOS label date normalization in mergeResults ───────────────────────────
+  results.push(await t('mergeResults: oosWinLabel uses MM/DD/YYYY even with ISO saferSnapshotDate', async () => {
+    const fmcsa = {
+      dotNumber: '1234567', carrierName: 'TEST', authorityStatus: 'Active',
+      saferSnapshotDate: '2026-12-13',  // ISO, as it would come from cached SAFER
+      filledFields: ['truckOosPct','driverOosPct','inspections24mo'],
+      saferData: {
+        snapshotDate: '2026-12-13',
+        vehicleInsp: 10, driverInsp: 5,
+        vehicleOosPct: 5, driverOosPct: 2,
+        vehicleOosInsp: 1, driverOosInsp: 0,
+      },
+      truckOosPct: '5.00', driverOosPct: '2.00',
+      inspections24mo: 10,
+    };
+    const { serverFields } = mergeResults({
+      fmcsa, sw: null, insurance: null, chameleon: null, swNotConnected: true, sms: null,
+    });
+    assert(serverFields.oosWinLabel === 'SAFER (as of 12/13/2026)',
+      `oosWinLabel should be "SAFER (as of 12/13/2026)", got "${serverFields.oosWinLabel}"`);
+  }));
+
+  // ── Census cache refresh: collects DOTs + upserts v5 ──────────────────────
+  results.push(await t('refreshCensusCache: collects DOTs from loads/watches/logs and upserts v5', async () => {
+    const upserted = [];
+    const tableData = {
+      monitored_loads:  [{ dot_number: '111111' }],
+      watched_carriers: [{ dot_number: '222222' }],
+      vetting_logs:     [{ dot_number: '111111' }, { dot_number: '333333' }],
+    };
+    const mockSupa = {
+      from(table) {
+        const rows = tableData[table] ?? [];
+        const resolved = Promise.resolve({ data: rows, error: null });
+        const self = {
+          select()  { return self; },
+          eq()      { return resolved; },
+          gte()     { return resolved; },
+          is()      { return resolved; },
+          upsert(row) {
+            upserted.push(row);
+            return Promise.resolve({ data: null, error: null });
+          },
+        };
+        return self;
+      },
+    };
+
+    const origFetch = globalThis.fetch;
+    const fetched = [];
+    globalThis.fetch = async (url) => {
+      const u = typeof url === 'string' ? url : url.toString();
+      fetched.push(u);
+      // Return a mock census row with email
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [{
+          dot_number: '111111', legal_name: 'TEST CARRIER',
+          phone: '5551234567', email_address: 'test@example.com',
+          company_officer_1: 'John Doe', company_officer_2: null,
+          phy_street: '123 Main St', phy_city: 'Anytown', phy_state: 'IL',
+          safety_rating: 'S', mcs150_date: '2026-01-01',
+        }],
+      };
+    };
+
+    try {
+      await refreshCensusCache(mockSupa);
+
+      // Should have collected 3 unique DOTs (111111 appears twice)
+      assert(fetched.length === 3, `expected 3 Socrata fetches (unique DOTs), got ${fetched.length}`);
+      // All 3 DOTs fetched
+      assert(fetched.some(u => u.includes('111111')), 'missing DOT 111111');
+      assert(fetched.some(u => u.includes('222222')), 'missing DOT 222222');
+      assert(fetched.some(u => u.includes('333333')), 'missing DOT 333333');
+      // All 3 upserted to chameleon_cache with cacheVersion 5
+      assert(upserted.length === 3, `expected 3 upserts, got ${upserted.length}`);
+      for (const row of upserted) {
+        assert(row.result.cacheVersion === 5, `cacheVersion should be 5, got ${row.result.cacheVersion}`);
+        assert(row.result.fmcsaRegisteredEmail === 'test@example.com',
+          `email should be test@example.com, got ${row.result.fmcsaRegisteredEmail}`);
+      }
     } finally {
       globalThis.fetch = origFetch;
     }

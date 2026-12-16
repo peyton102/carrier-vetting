@@ -1114,9 +1114,10 @@ export default async function goldenTests() {
       },
     };
 
-    // Mock fetch for SAFER HTML (monitoring now fetches it for OOS parity)
+    // Mock fetch for SAFER HTML + Socrata auth history (monitoring fetches both)
     const origFetch = globalThis.fetch;
     const saferHtml = loadFixture(dot, 'safer.html');
+    const authHist  = loadFixture(dot, 'auth_history.json');
     globalThis.fetch = async function monitorMockFetch(url) {
       const u = typeof url === 'string' ? url : url.toString();
       if (u.includes('safer.fmcsa.dot.gov')) {
@@ -1124,6 +1125,11 @@ export default async function goldenTests() {
           return { ok: false, status: 503, text: async () => '', json: async () => ({}) };
         }
         return { ok: true, status: 200, text: async () => saferHtml, json: async () => ({}) };
+      }
+      // Socrata auth history (yu5v-wbh6) — serve fixture instead of live call
+      if (u.includes('yu5v-wbh6')) {
+        const data = authHist && !authHist._error ? authHist : [];
+        return { ok: true, status: 200, json: async () => data, text: async () => JSON.stringify(data) };
       }
       return origFetch(url);
     };
@@ -1269,6 +1275,96 @@ export async function runLookupCacheTests() {
     },
     fetched_at: '2026-11-24T10:00:00Z', // well within 24h TTL
   };
+
+  // ISO-format cache row: simulates Postgres returning safer_snapshot_date as YYYY-MM-DD
+  // (the DB stores the date column as a date type, so MM/DD/YYYY from parseSaferSnapshotDate
+  //  gets returned as ISO by Supabase/Postgres).
+  const isoCacheRow = {
+    ...cacheRow,
+    safer_snapshot_date: '2026-11-24',  // ISO format, as Postgres returns it
+  };
+
+  results.push(await t('lookup-cache: ISO date in cache row → PDF shows MM/DD/YYYY not ISO', async () => {
+    const origFetch = globalThis.fetch;
+    const mockFetch = createFetchMock(DOT);
+    globalThis.fetch = mockFetch;
+
+    const mockSupa = {
+      from(table) {
+        return {
+          select()       { return this; },
+          eq()           { return this; },
+          maybeSingle()  {
+            if (table === 'safer_snapshot_cache') return Promise.resolve({ data: isoCacheRow });
+            return Promise.resolve({ data: null });
+          },
+          upsert()       { return Promise.resolve({ data: null, error: null }); },
+        };
+      },
+    };
+
+    const meta = loadFixture(DOT, 'capture_meta.json');
+    const capturedAt = meta?.capturedAt || '2026-11-24T12:00:00Z';
+    freezeDate(capturedAt);
+
+    const origKey = process.env.FMCSA_WEBKEY;
+    process.env.FMCSA_WEBKEY = 'golden-test-stub';
+
+    try {
+      const fmcsa = await fmcsaDotLookup(DOT, 'golden-test-stub', { supabase: mockSupa });
+
+      // The snapshot date must be formatted as MM/DD/YYYY even though the cache returned ISO
+      assert(fmcsa.saferSnapshotDate === '11/24/2026',
+        `saferSnapshotDate should be "11/24/2026", got "${fmcsa.saferSnapshotDate}"`);
+
+      // Build a full pipeline PDF to verify the cert text
+      const { autoFilled, fieldSources, serverFields } = mergeResults({
+        fmcsa, sw: null, insurance: { bipdCancelPending: false, bipdCancelLapsed: false, history: null },
+        chameleon: { notReviewed: false, matches: [], selfEnforcement: [], fmcsaRegisteredEmail: null },
+        swNotConnected: true, sms: null,
+      });
+      const browserData = {};
+      for (const [k, entry] of Object.entries(autoFilled)) browserData[k] = entry.value;
+      for (const f of ['oosWinLabel','saferSnapshotDate','swNotConnected']) {
+        if (serverFields[f] !== undefined) browserData[f] = serverFields[f];
+      }
+      const savedLookup = { auto_filled: autoFilled, server_fields: serverFields, field_sources: fieldSources };
+      const carrierData = applyToSubmission(savedLookup, browserData);
+      carrierData._fieldSources = fieldSources;
+      const result = runVettingRules(carrierData, CFG);
+      if (result.notes?.length) carrierData._notes = result.notes;
+
+      const buf = await generateVettingPDF({
+        carrierData, verdict: result.verdict, tier: result.tier,
+        reasons: result.reasons, warnings: result.warnings ?? [], notes: carrierData._notes ?? [],
+        authorityDays: result.authorityDays, override: null, generatedAt: new Date(),
+        recordId: '00000000-0000-0000-0000-golden000002', settings: CFG,
+        brokerName: 'Golden Test Brokerage', fieldSources: carrierData._fieldSources ?? {},
+        timesUsed: 0, reissued: false,
+      });
+      assert(Buffer.isBuffer(buf) && buf.length > 500, 'PDF generation failed');
+
+      // Extract PDF text
+      let pdfText = '';
+      try {
+        const tmpPath = join(__dirname, '_tmp_iso_date_test.pdf');
+        writeFileSync(tmpPath, buf);
+        pdfText = execSync(`pdftotext "${tmpPath}" -`, { encoding: 'utf8', timeout: 5000 });
+        try { unlinkSync(tmpPath); } catch {}
+      } catch { /* pdftotext not available */ }
+
+      if (pdfText) {
+        assert(pdfText.includes('SAFER (as of 11/24/2026)'),
+          `PDF must contain "SAFER (as of 11/24/2026)" but got: ${pdfText.match(/SAFER \(as of [^)]+\)/)?.[0] || 'not found'}`);
+        assert(!pdfText.includes('SAFER (as of 2026-11-24)'),
+          'PDF must NOT contain ISO-format date "SAFER (as of 2026-11-24)"');
+      }
+    } finally {
+      globalThis.fetch = origFetch;
+      process.env.FMCSA_WEBKEY = origKey;
+      unfreezeDate();
+    }
+  }));
 
   results.push(await t('lookup-cache: fresh SAFER cache row → 0 live SAFER fetches, same payload', async () => {
     const origFetch = globalThis.fetch;

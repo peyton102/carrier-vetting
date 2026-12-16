@@ -19,6 +19,14 @@ import {
   parseSaferMileage,
 } from '../routes/fmcsa.js';
 
+// Normalize a date to MM/DD/YYYY. Handles ISO (from Postgres) and passthrough for MM/DD/YYYY.
+function fmtDate(v) {
+  if (!v) return v;
+  const s = String(v);
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[2]}/${m[3]}/${m[1]}` : s;
+}
+
 const SAFER_BASE = 'https://safer.fmcsa.dot.gov';
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
@@ -89,7 +97,7 @@ export async function fetchSaferCached(dot, opts = {}) {
             driverOosPct:   row.driver_oos_pct  != null ? Number(row.driver_oos_pct)  : null,
             vehicleOosInsp: row.vehicle_oos_insp,
             driverOosInsp:  row.driver_oos_insp,
-            snapshotDate:   row.safer_snapshot_date || null,
+            snapshotDate:   fmtDate(row.safer_snapshot_date) || null,
             phone:    extra.phone   ?? '',
             crashes:  extra.crashes ?? null,
             oos:      extra.oos     ?? null,

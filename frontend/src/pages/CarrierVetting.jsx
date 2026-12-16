@@ -533,7 +533,7 @@ export default function CarrierVetting({ settings }) {
         applyServerMerged(data);
         if (data.swNotConnected) {
           setSwNotConnected(true);
-          setSwErr('BASIC scores, cargo insurance, and drug/alcohol data not available');
+          setSwErr("Cargo insurance isn't in FMCSA public data. Enter it manually from the carrier's COI.");
         }
       }
 
@@ -574,7 +574,7 @@ export default function CarrierVetting({ settings }) {
         applyServerMerged(data);
         if (data.swNotConnected) {
           setSwNotConnected(true);
-          setSwErr('BASIC scores, cargo insurance, and drug/alcohol data not available');
+          setSwErr("Cargo insurance isn't in FMCSA public data. Enter it manually from the carrier's COI.");
         }
 
         const dot = data.fmcsa.dotNumber;
@@ -1014,9 +1014,11 @@ export default function CarrierVetting({ settings }) {
         <div style={s.swWarnBanner}>
           <strong style={{ color: '#fbbf24' }}>{swNotConnected ? 'Data source unavailable:' : 'SaferWatch unavailable:'}</strong>{' '}
           <span style={{ color: '#fbbf24' }}>{swErr}</span>
-          <div style={{ marginTop: 6, color: '#fbbf24' }}>
-            BASIC scores, insurance amounts, and OOS rates require manual entry.
-          </div>
+          {!swNotConnected && (
+            <div style={{ marginTop: 6, color: '#fbbf24' }}>
+              BASIC scores, insurance amounts, and OOS rates require manual entry.
+            </div>
+          )}
         </div>
       )}
 

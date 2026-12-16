@@ -12,6 +12,7 @@ import {
   refreshMotusSuspensions,
   refreshAuthorityCache,
   runPostRefreshChecks,
+  refreshCensusCache,
 } from '../lib/monitor.js';
 import { logSocrataTokenStatus } from '../lib/socrata.js';
 
@@ -30,6 +31,7 @@ const steps = [
   ['MOTUS',        () => refreshMotusSuspensions(supabase)],
   ['AUTH-CACHE',   () => refreshAuthorityCache(supabase)],
   ['POST-REFRESH', () => runPostRefreshChecks(supabase)],
+  ['CENSUS-CACHE', () => refreshCensusCache(supabase)],
 ];
 
 const failures = [];
