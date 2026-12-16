@@ -4678,29 +4678,26 @@ export async function runAll() {
       const u = typeof url === 'string' ? url : url.toString();
       fetched.push(u);
       const decoded = decodeURIComponent(u);
-      const inMatch = decoded.match(/IN\(([^)]+)\)/i);
-      const reqDots = inMatch ? inMatch[1].split(',').map(s => s.trim()) : [];
-      return {
-        ok: true,
-        status: 200,
-        json: async () => reqDots.filter(d => !missingDots.includes(d)).map(makeCensusRow),
-      };
+      // Per-DOT query: dot_number=NNNN → extract DOT from $where
+      const eqMatch = decoded.match(/dot_number=(\d+)/);
+      const dot = eqMatch ? eqMatch[1] : null;
+      if (dot && !missingDots.includes(dot)) {
+        return { ok: true, status: 200, json: async () => [makeCensusRow(dot)] };
+      }
+      // Missing DOT or no match → empty result
+      return { ok: true, status: 200, json: async () => [] };
     };
     return { mockSupa, upserted, fetched, mockFetch };
   }
 
-  results.push(await t('refreshCensusCache: max 50 DOTs per IN() chunk, skips missing, batch upsert', async () => {
-    // Generate 60 unique DOTs — must split into 2 chunks (50 + 10) with BULK_SIZE=50.
-    // On old code (BULK_SIZE=500) this would be 1 chunk of 60, failing the ≤50 assertion.
-    const allDots = Array.from({ length: 60 }, (_, i) => String(1000000 + i));
-    const missingDot = allDots[59]; // last DOT has no census row
+  results.push(await t('refreshCensusCache: per-DOT queries (no IN()), skips missing, batch upsert', async () => {
     const { mockSupa, upserted, fetched, mockFetch } = censusMocks({
       tableData: {
-        monitored_loads:  allDots.slice(0, 30).map(d => ({ dot_number: d })),
-        watched_carriers: allDots.slice(30, 60).map(d => ({ dot_number: d })),
-        vetting_logs:     [],
+        monitored_loads:  [{ dot_number: '111111' }],
+        watched_carriers: [{ dot_number: '222222' }],
+        vetting_logs:     [{ dot_number: '111111' }, { dot_number: '333333' }, { dot_number: '444444' }],
       },
-      missingDots: [missingDot],
+      missingDots: ['444444'],
     });
 
     const origFetch = globalThis.fetch;
@@ -4708,25 +4705,25 @@ export async function runAll() {
     try {
       await refreshCensusCache(mockSupa);
 
-      // Must have made multiple requests (60 DOTs / 50 per chunk = 2 chunks)
-      assert(fetched.length >= 2, `expected ≥2 bulk Socrata fetches for 60 DOTs, got ${fetched.length}`);
+      // 4 unique DOTs → 4 individual Socrata requests (one per DOT)
+      assert(fetched.length === 4, `expected 4 per-DOT fetches, got ${fetched.length}`);
 
-      // Each request's IN() clause must have ≤50 DOTs
+      // Every request must use dot_number=N equality, never IN()
       for (let i = 0; i < fetched.length; i++) {
         const decoded = decodeURIComponent(fetched[i]);
-        const inMatch = decoded.match(/IN\(([^)]+)\)/i);
-        assert(inMatch, `request ${i} has no IN() clause`);
-        const dotsInReq = inMatch[1].split(',').length;
-        assert(dotsInReq <= 50,
-          `request ${i} has ${dotsInReq} DOTs in IN() — max 50 allowed`);
+        assert(!decoded.includes('IN('), `request ${i} uses IN() — must use per-DOT dot_number=N`);
+        assert(/dot_number=\d+/.test(decoded), `request ${i} missing dot_number=N equality`);
       }
 
-      // 59 upserted (missingDot skipped, cache preserved)
-      assert(upserted.length === 59, `expected 59 upserts (1 missing DOT skipped), got ${upserted.length}`);
-      assert(!upserted.some(r => r.dot_number === missingDot),
-        `missing DOT ${missingDot} should not have been upserted`);
+      // 3 upserted (444444 had no census row — skipped)
+      assert(upserted.length === 3, `expected 3 upserts (444444 skipped), got ${upserted.length}`);
+      const upsertedDots = upserted.map(r => r.dot_number).sort().join(',');
+      assert(upsertedDots === '111111,222222,333333',
+        `upserted DOTs should be 111111,222222,333333, got ${upsertedDots}`);
       for (const row of upserted) {
         assert(row.result.cacheVersion === 5, `cacheVersion should be 5, got ${row.result.cacheVersion}`);
+        assert(row.result.fmcsaRegisteredEmail === 'test@example.com',
+          `email should be test@example.com, got ${row.result.fmcsaRegisteredEmail}`);
       }
     } finally {
       globalThis.fetch = origFetch;

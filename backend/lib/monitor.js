@@ -2293,71 +2293,56 @@ export async function refreshCensusCache(supabase, { signal } = {}) {
   console.log(`[CENSUS-CACHE] ${dots.length} unique DOTs to refresh`);
   if (!dots.length) return;
 
-  // Bulk Socrata queries — 50 DOTs per IN() keeps URLs well under server limits.
-  // At 50/req with 5 parallel, 50k DOTs = 1000 requests in 200 groups ≈ 3-5 minutes.
-  const BULK_SIZE = 50;
-  const PARALLEL  = 5;
+  // Per-DOT sequential queries with dot_number=N (numeric equality, indexed).
+  // IN() queries cause full-table scans on az4n-8mr2 (4.5M rows) and get 429'd.
+  // Sequential with 200ms spacing avoids piling on a stressed dataset.
+  // socrataFetch in 'cron' mode handles retries + Retry-After + X-App-Token.
   const SELECT = 'dot_number,legal_name,phone,email_address,company_officer_1,company_officer_2,phy_street,phy_city,phy_state,safety_rating,mcs150_date';
 
-  /** Fetch a chunk of DOTs from Socrata in one request → Map<dot, row>. */
-  async function fetchChunk(chunk) {
-    const inList = chunk.join(',');
-    const url = `${SOCRATA_BASE}/${CC_DS}.json?${new URLSearchParams({
-      '$where':  `dot_number IN(${inList})`,
-      '$select': SELECT,
-      '$limit':  String(chunk.length),
-    })}`;
-    const res = await socrataFetch(url, { mode: 'cron', timeoutMs: 30_000, tag: '[CENSUS-CACHE]', label: `bulk ${chunk.length} DOTs` });
-    if (!res) return new Map();
-    const rows = await res.json();
-    if (!Array.isArray(rows)) return new Map();
-    const map = new Map();
-    for (const r of rows) if (r.dot_number) map.set(String(r.dot_number), r);
-    return map;
-  }
-
-  // Split into chunks of BULK_SIZE
-  const chunks = [];
-  for (let i = 0; i < dots.length; i += BULK_SIZE) chunks.push(dots.slice(i, i + BULK_SIZE));
-
   let updated = 0, errors = 0, noRow = 0;
-  // Collect all upsert rows from bulk fetches, then batch-upsert.
   const upsertRows = [];
 
-  // Process PARALLEL chunks at a time
-  for (let i = 0; i < chunks.length; i += PARALLEL) {
+  for (let i = 0; i < dots.length; i++) {
     if (signal?.aborted) throw new Error('aborted');
-    const group = chunks.slice(i, i + PARALLEL);
-    const maps = await Promise.allSettled(group.map(c => fetchChunk(c)));
-
-    for (let g = 0; g < maps.length; g++) {
-      const m = maps[g];
-      if (m.status === 'rejected') { errors++; continue; }
-      const byDot = m.value;
-      const chunk = group[g];
-      for (const dot of chunk) {
-        const self = byDot.get(dot);
-        if (!self) { noRow++; continue; }  // no census row — don't overwrite existing cache
-        const now = new Date().toISOString();
-        upsertRows.push({
-          dot_number: dot,
-          pulled_at: now,
-          result: {
-            cacheVersion:           5,
-            notReviewed:            false,
-            matches:                [],
-            selfEnforcement:        [],
-            fmcsaRegisteredEmail:   self.email_address || null,
-            fmcsaRegisteredPhone:   self.phone || null,
-            fmcsaRegisteredAddress: (self.phy_street && self.phy_city && self.phy_state)
-              ? `${self.phy_street}, ${self.phy_city}, ${self.phy_state}` : null,
-            contactChange:          null,
-            enforcementTablesLoadedAt: null,
-          },
-        });
-      }
+    const dot = dots[i];
+    const url = `${SOCRATA_BASE}/${CC_DS}.json?${new URLSearchParams({
+      '$where':  `dot_number=${dot}`,
+      '$select': SELECT,
+      '$limit':  '1',
+    })}`;
+    try {
+      const res = await socrataFetch(url, {
+        mode: 'cron', timeoutMs: 15_000, tag: '[CENSUS-CACHE]', label: `DOT ${dot}`,
+        fatal: false,
+      });
+      if (!res) { errors++; continue; }
+      const rows = await res.json();
+      if (!Array.isArray(rows) || !rows.length) { noRow++; continue; }
+      const self = rows[0];
+      upsertRows.push({
+        dot_number: dot,
+        pulled_at: new Date().toISOString(),
+        result: {
+          cacheVersion:           5,
+          notReviewed:            false,
+          matches:                [],
+          selfEnforcement:        [],
+          fmcsaRegisteredEmail:   self.email_address || null,
+          fmcsaRegisteredPhone:   self.phone || null,
+          fmcsaRegisteredAddress: (self.phy_street && self.phy_city && self.phy_state)
+            ? `${self.phy_street}, ${self.phy_city}, ${self.phy_state}` : null,
+          contactChange:          null,
+          enforcementTablesLoadedAt: null,
+        },
+      });
+    } catch (e) {
+      console.warn(`[CENSUS-CACHE] DOT ${dot} failed: ${e.message}`);
+      errors++;
     }
-    if (i + PARALLEL < chunks.length) await new Promise(r => setTimeout(r, 500));
+    // 200ms spacing to stay under per-dataset rate limits
+    if (i + 1 < dots.length) await new Promise(r => setTimeout(r, 200));
+    // Progress log every 500 DOTs
+    if ((i + 1) % 500 === 0) console.log(`[CENSUS-CACHE] Progress: ${i + 1}/${dots.length} fetched`);
   }
 
   // Batch upsert (500 rows per call, one retry on failure — same as REVOKE)
