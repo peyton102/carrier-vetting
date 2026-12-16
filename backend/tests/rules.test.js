@@ -4644,8 +4644,8 @@ export async function runAll() {
 
   // ── Census cache refresh ────────────────────────────────────────────────────
 
-  // Helper: build a mock supabase + mock fetch for census cache tests
-  function censusMocks({ tableData, upsertError, missingDots = [] }) {
+  // Helper: build a mock supabase + mock fetch for census cache tests (CSV stream)
+  function censusMocks({ tableData, upsertError, csvRows = [], fallbackJson = {} }) {
     const upserted = [];
     const mockSupa = {
       from(table) {
@@ -4667,37 +4667,51 @@ export async function runAll() {
       },
     };
     const fetched = [];
-    const makeCensusRow = (dot) => ({
-      dot_number: dot, legal_name: 'TEST CARRIER',
-      phone: '5551234567', email_address: 'test@example.com',
-      company_officer_1: 'John Doe', company_officer_2: null,
-      phy_street: '123 Main St', phy_city: 'Anytown', phy_state: 'IL',
-      safety_rating: 'S', mcs150_date: '2026-01-01',
-    });
     const mockFetch = async (url) => {
       const u = typeof url === 'string' ? url : url.toString();
       fetched.push(u);
       const decoded = decodeURIComponent(u);
-      // Per-DOT query: dot_number=NNNN → extract DOT from $where
-      const eqMatch = decoded.match(/dot_number=(\d+)/);
-      const dot = eqMatch ? eqMatch[1] : null;
-      if (dot && !missingDots.includes(dot)) {
-        return { ok: true, status: 200, json: async () => [makeCensusRow(dot)] };
+      // CSV stream request: .csv endpoint with $order/$limit/$offset
+      if (decoded.includes('.csv')) {
+        const header = '"dot_number","phone","email_address","phy_street","phy_city","phy_state"';
+        const body = [header, ...csvRows].join('\n');
+        return { ok: true, status: 200, text: async () => body };
       }
-      // Missing DOT or no match → empty result
-      return { ok: true, status: 200, json: async () => [] };
+      // Per-DOT JSON fallback: .json with $where=dot_number=N
+      if (decoded.includes('.json')) {
+        const eqMatch = decoded.match(/dot_number=(\d+)/);
+        const dot = eqMatch ? eqMatch[1] : null;
+        if (dot && fallbackJson[dot]) {
+          return { ok: true, status: 200, json: async () => [fallbackJson[dot]] };
+        }
+        return { ok: true, status: 200, json: async () => [] };
+      }
+      return { ok: true, status: 200, text: async () => '', json: async () => [] };
     };
     return { mockSupa, upserted, fetched, mockFetch };
   }
 
-  results.push(await t('refreshCensusCache: per-DOT queries (no IN()), skips missing, batch upsert', async () => {
+  results.push(await t('refreshCensusCache: CSV stream matches target DOTs, fallback for missing, batch upsert', async () => {
+    // CSV stream contains DOTs 111111, 222222, 333333 but NOT 444444.
+    // 444444 should trigger per-DOT JSON fallback.
     const { mockSupa, upserted, fetched, mockFetch } = censusMocks({
       tableData: {
         monitored_loads:  [{ dot_number: '111111' }],
         watched_carriers: [{ dot_number: '222222' }],
         vetting_logs:     [{ dot_number: '111111' }, { dot_number: '333333' }, { dot_number: '444444' }],
       },
-      missingDots: ['444444'],
+      csvRows: [
+        '"111111","5551111111","a@test.com","100 First","CityA","IL"',
+        '"222222","5552222222","b@test.com","200 Second","CityB","CA"',
+        '"333333","5553333333","c@test.com","300 Third","CityC","TX"',
+        '"999999","5559999999","z@test.com","900 Ninth","CityZ","FL"',  // not in target set
+      ],
+      fallbackJson: {
+        '444444': {
+          dot_number: '444444', phone: '5554444444', email_address: 'd@test.com',
+          phy_street: '400 Fourth', phy_city: 'CityD', phy_state: 'NY',
+        },
+      },
     });
 
     const origFetch = globalThis.fetch;
@@ -4705,25 +4719,39 @@ export async function runAll() {
     try {
       await refreshCensusCache(mockSupa);
 
-      // 4 unique DOTs → 4 individual Socrata requests (one per DOT)
-      assert(fetched.length === 4, `expected 4 per-DOT fetches, got ${fetched.length}`);
+      // Must have at least one .csv request (the stream)
+      const csvReqs = fetched.filter(u => decodeURIComponent(u).includes('.csv'));
+      assert(csvReqs.length >= 1, `expected at least 1 CSV stream request, got ${csvReqs.length}`);
 
-      // Every request must use dot_number=N equality, never IN()
-      for (let i = 0; i < fetched.length; i++) {
-        const decoded = decodeURIComponent(fetched[i]);
-        assert(!decoded.includes('IN('), `request ${i} uses IN() — must use per-DOT dot_number=N`);
-        assert(/dot_number=\d+/.test(decoded), `request ${i} missing dot_number=N equality`);
+      // CSV requests must use $order/$limit/$offset, not $where
+      for (const req of csvReqs) {
+        const d = decodeURIComponent(req);
+        assert(d.includes('$order'), `CSV request missing $order: ${d}`);
+        assert(d.includes('$limit'), `CSV request missing $limit: ${d}`);
+        assert(!d.includes('$where'), `CSV request must NOT use $where: ${d}`);
       }
 
-      // 3 upserted (444444 had no census row — skipped)
-      assert(upserted.length === 3, `expected 3 upserts (444444 skipped), got ${upserted.length}`);
+      // 444444 not in CSV → per-DOT JSON fallback
+      const jsonReqs = fetched.filter(u => decodeURIComponent(u).includes('.json'));
+      assert(jsonReqs.length >= 1, `expected at least 1 JSON fallback request, got ${jsonReqs.length}`);
+      const fallbackDecoded = decodeURIComponent(jsonReqs[0]);
+      assert(fallbackDecoded.includes('dot_number=444444'),
+        `fallback should query DOT 444444, got: ${fallbackDecoded}`);
+
+      // All 4 DOTs upserted (3 from stream + 1 from fallback)
+      assert(upserted.length === 4, `expected 4 upserts, got ${upserted.length}`);
       const upsertedDots = upserted.map(r => r.dot_number).sort().join(',');
-      assert(upsertedDots === '111111,222222,333333',
-        `upserted DOTs should be 111111,222222,333333, got ${upsertedDots}`);
+      assert(upsertedDots === '111111,222222,333333,444444',
+        `upserted DOTs should be 111111,222222,333333,444444, got ${upsertedDots}`);
+
+      // 999999 (not in target set) must NOT be upserted
+      assert(!upserted.some(r => r.dot_number === '999999'),
+        'DOT 999999 (not in target set) should not be upserted');
+
       for (const row of upserted) {
         assert(row.result.cacheVersion === 5, `cacheVersion should be 5, got ${row.result.cacheVersion}`);
-        assert(row.result.fmcsaRegisteredEmail === 'test@example.com',
-          `email should be test@example.com, got ${row.result.fmcsaRegisteredEmail}`);
+        assert(row.result.fmcsaRegisteredEmail != null,
+          `email should not be null for DOT ${row.dot_number}`);
       }
     } finally {
       globalThis.fetch = origFetch;
@@ -4737,6 +4765,7 @@ export async function runAll() {
         watched_carriers: [],
         vetting_logs:     [],
       },
+      csvRows: ['"111111","5551111111","a@test.com","100 First","CityA","IL"'],
       upsertError: 'DB connection refused',  // both attempts fail
     });
 

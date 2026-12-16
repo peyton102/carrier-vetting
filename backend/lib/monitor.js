@@ -2293,59 +2293,129 @@ export async function refreshCensusCache(supabase, { signal } = {}) {
   console.log(`[CENSUS-CACHE] ${dots.length} unique DOTs to refresh`);
   if (!dots.length) return;
 
-  // Per-DOT sequential queries with dot_number=N (numeric equality, indexed).
-  // IN() queries cause full-table scans on az4n-8mr2 (4.5M rows) and get 429'd.
-  // Sequential with 200ms spacing avoids piling on a stressed dataset.
-  // socrataFetch in 'cron' mode handles retries + Retry-After + X-App-Token.
-  const SELECT = 'dot_number,legal_name,phone,email_address,company_officer_1,company_officer_2,phy_street,phy_city,phy_state,safety_rating,mcs150_date';
+  // ── Strategy: paginated CSV stream of the full dataset ──────────────────────
+  // az4n-8mr2 (4.5M rows) throttles $where predicates (IN(), equality) as expensive.
+  // A sequential scan with $order + $limit + $offset is cheap and unthrottled.
+  // We stream CSV pages (50k rows each), keep only DOTs in our target set, and
+  // batch-upsert the matches. Memory stays low because we parse + discard each page.
+  // Falls back to per-DOT queries if the stream fails.
 
-  let updated = 0, errors = 0, noRow = 0;
+  const CC_SELECT = 'dot_number,phone,email_address,phy_street,phy_city,phy_state';
+  const PAGE_SIZE = 50000;
+  const PAGE_DELAY = 3000;  // 3s between pages to stay under rate limits
+  const t0 = Date.now();
+
+  let scanned = 0, matched = 0, errors = 0;
   const upsertRows = [];
+  let streamOk = true;
 
-  for (let i = 0; i < dots.length; i++) {
-    if (signal?.aborted) throw new Error('aborted');
-    const dot = dots[i];
-    const url = `${SOCRATA_BASE}/${CC_DS}.json?${new URLSearchParams({
-      '$where':  `dot_number=${dot}`,
-      '$select': SELECT,
-      '$limit':  '1',
-    })}`;
-    try {
+  try {
+    let csvOffset = 0;
+    while (true) {
+      if (signal?.aborted) throw new Error('aborted');
+      const url = `${SOCRATA_BASE}/${CC_DS}.csv?${new URLSearchParams({
+        '$select': CC_SELECT,
+        '$limit':  String(PAGE_SIZE),
+        '$offset': String(csvOffset),
+        '$order':  'dot_number',
+      })}`;
       const res = await socrataFetch(url, {
-        mode: 'cron', timeoutMs: 15_000, tag: '[CENSUS-CACHE]', label: `DOT ${dot}`,
-        fatal: false,
+        mode: 'cron', timeoutMs: 120_000, tag: '[CENSUS-CACHE]', label: `csv offset=${csvOffset}`,
       });
-      if (!res) { errors++; continue; }
-      const rows = await res.json();
-      if (!Array.isArray(rows) || !rows.length) { noRow++; continue; }
-      const self = rows[0];
-      upsertRows.push({
-        dot_number: dot,
-        pulled_at: new Date().toISOString(),
-        result: {
-          cacheVersion:           5,
-          notReviewed:            false,
-          matches:                [],
-          selfEnforcement:        [],
-          fmcsaRegisteredEmail:   self.email_address || null,
-          fmcsaRegisteredPhone:   self.phone || null,
-          fmcsaRegisteredAddress: (self.phy_street && self.phy_city && self.phy_state)
-            ? `${self.phy_street}, ${self.phy_city}, ${self.phy_state}` : null,
-          contactChange:          null,
-          enforcementTablesLoadedAt: null,
-        },
-      });
-    } catch (e) {
-      console.warn(`[CENSUS-CACHE] DOT ${dot} failed: ${e.message}`);
-      errors++;
+      const body = await res.text();
+      const lines = body.split('\n');
+      let pageRows = 0;
+      for (const line of lines) {
+        if (!line.trim() || line.startsWith('"dot_number"')) continue;
+        pageRows++;
+        scanned++;
+        // Parse CSV: "dot","phone","email","street","city","state"
+        const cols = line.split(',').map(c => c.replace(/^"|"$/g, ''));
+        const dot = cols[0]?.trim();
+        if (!dot || !dotSet.has(dot)) continue;
+        matched++;
+        upsertRows.push({
+          dot_number: dot,
+          pulled_at: new Date().toISOString(),
+          result: {
+            cacheVersion:           5,
+            notReviewed:            false,
+            matches:                [],
+            selfEnforcement:        [],
+            fmcsaRegisteredEmail:   cols[2] || null,
+            fmcsaRegisteredPhone:   cols[1] || null,
+            fmcsaRegisteredAddress: (cols[3] && cols[4] && cols[5])
+              ? `${cols[3]}, ${cols[4]}, ${cols[5]}` : null,
+            contactChange:          null,
+            enforcementTablesLoadedAt: null,
+          },
+        });
+      }
+      const pageNum = Math.floor(csvOffset / PAGE_SIZE) + 1;
+      if (pageNum % 10 === 0 || pageRows < PAGE_SIZE) {
+        const m = process.memoryUsage();
+        console.log(`[CENSUS-CACHE] Page ${pageNum}: ${pageRows} rows, ${matched} matched, RSS ${Math.round(m.rss / 1048576)} MB`);
+      }
+      if (pageRows < PAGE_SIZE) break;
+      csvOffset += PAGE_SIZE;
+      await new Promise(r => setTimeout(r, PAGE_DELAY));
     }
-    // 200ms spacing to stay under per-dataset rate limits
-    if (i + 1 < dots.length) await new Promise(r => setTimeout(r, 200));
-    // Progress log every 500 DOTs
-    if ((i + 1) % 500 === 0) console.log(`[CENSUS-CACHE] Progress: ${i + 1}/${dots.length} fetched`);
+  } catch (e) {
+    console.warn(`[CENSUS-CACHE] CSV stream failed after ${scanned} rows: ${e.message}`);
+    streamOk = false;
+  }
+
+  const streamElapsed = ((Date.now() - t0) / 1000).toFixed(1);
+  console.log(`[CENSUS-CACHE] Stream: ${scanned} scanned, ${matched} matched in ${streamElapsed}s`);
+
+  // Fallback: per-DOT queries for any DOTs not found in the stream
+  const foundDots = new Set(upsertRows.map(r => r.dot_number));
+  const missingDots = dots.filter(d => !foundDots.has(d));
+
+  if (missingDots.length > 0 && missingDots.length <= dots.length) {
+    console.log(`[CENSUS-CACHE] Fallback: ${missingDots.length} DOTs not in stream, querying per-DOT`);
+    for (let i = 0; i < missingDots.length; i++) {
+      if (signal?.aborted) throw new Error('aborted');
+      const dot = missingDots[i];
+      const url = `${SOCRATA_BASE}/${CC_DS}.json?${new URLSearchParams({
+        '$where':  `dot_number=${dot}`,
+        '$select': 'dot_number,phone,email_address,phy_street,phy_city,phy_state',
+        '$limit':  '1',
+      })}`;
+      try {
+        const res = await socrataFetch(url, {
+          mode: 'cron', timeoutMs: 15_000, tag: '[CENSUS-CACHE]', label: `DOT ${dot}`,
+          fatal: false,
+        });
+        if (!res) { errors++; continue; }
+        const rows = await res.json();
+        if (!Array.isArray(rows) || !rows.length) continue;  // no census row
+        const self = rows[0];
+        upsertRows.push({
+          dot_number: dot,
+          pulled_at: new Date().toISOString(),
+          result: {
+            cacheVersion:           5,
+            notReviewed:            false,
+            matches:                [],
+            selfEnforcement:        [],
+            fmcsaRegisteredEmail:   self.email_address || null,
+            fmcsaRegisteredPhone:   self.phone || null,
+            fmcsaRegisteredAddress: (self.phy_street && self.phy_city && self.phy_state)
+              ? `${self.phy_street}, ${self.phy_city}, ${self.phy_state}` : null,
+            contactChange:          null,
+            enforcementTablesLoadedAt: null,
+          },
+        });
+      } catch (e) {
+        errors++;
+      }
+      if (i + 1 < missingDots.length) await new Promise(r => setTimeout(r, 200));
+    }
   }
 
   // Batch upsert (500 rows per call, one retry on failure — same as REVOKE)
+  let updated = 0;
   for (let b = 0; b < upsertRows.length; b += 500) {
     if (signal?.aborted) throw new Error('aborted');
     const batch = upsertRows.slice(b, b + 500);
@@ -2367,7 +2437,10 @@ export async function refreshCensusCache(supabase, { signal } = {}) {
     updated += batch.length;
   }
 
-  if (noRow > 0) console.log(`[CENSUS-CACHE] ${noRow} DOTs had no census row — existing cache preserved`);
+  const noRow = dots.length - upsertRows.length;
+  const totalElapsed = ((Date.now() - t0) / 1000).toFixed(1);
+  const m = process.memoryUsage();
   console.log(`[CENSUS-CACHE] Done — ${updated} updated, ${errors} errors, ${noRow} no census row`);
+  console.log(`[CENSUS-CACHE] Runtime: ${totalElapsed}s, peak RSS: ${Math.round(m.rss / 1048576)} MB`);
   if (errors > 0) throw new Error(`${errors} errors during census cache refresh`);
 }
