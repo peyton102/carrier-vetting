@@ -1477,12 +1477,13 @@ function ymdToIso(ymd) {
 
 // (count check is inlined inside refreshInsuranceCancellations — no separate helper needed)
 
-async function fetchAllSocrata(dataset, whereClause, tag) {
+async function fetchAllSocrata(dataset, whereClause, tag, { signal } = {}) {
   const limit   = 5000;
   const results = [];
   let   offset  = 0;
   let   pageNum = 0;
   while (true) {
+    if (signal?.aborted) throw new Error('aborted');
     const url = `${SOCRATA_BASE}/${dataset}.json?$where=${encodeURIComponent(whereClause)}&$limit=${limit}&$offset=${offset}`;
     const res = await socrataFetch(url, { mode: 'cron', timeoutMs: 30_000, tag: `[${tag}]`, label: `page offset=${offset}` });
     const page = await res.json();
@@ -1559,9 +1560,9 @@ export async function refreshInsuranceCancellations(supabase, { signal } = {}) {
 
     // Fetch all active BIPD records (BMC-35 and BMC-91/91X) in parallel
     const [bmc35, activePolicies] = await Promise.all([
-      fetchAllSocrata(INSUR_ACTIVE_DS, bmc35Where, 'INSUR-BMC35'),
+      fetchAllSocrata(INSUR_ACTIVE_DS, bmc35Where, 'INSUR-BMC35', { signal }),
       fetchAllSocrata(INSUR_ACTIVE_DS,
-        `ins_form_code IN('BMC-91','BMC-91X') AND ins_type_code='1'`, 'INSUR-ACTIVE'),
+        `ins_form_code IN('BMC-91','BMC-91X') AND ins_type_code='1'`, 'INSUR-ACTIVE', { signal }),
     ]);
 
     // Count check: if we got fewer rows than the count query reported, the fetch was
@@ -1645,6 +1646,7 @@ export async function refreshInsuranceCancellations(supabase, { signal } = {}) {
     if (byDot.size > 0) {
       const rows = [...byDot.values()].map(({ _effYmd, ...r }) => r);
       for (let i = 0; i < rows.length; i += 200) {
+        if (signal?.aborted) throw new Error('aborted');
         const { error } = await supabase
           .from('insurance_cancellations')
           .upsert(rows.slice(i, i + 200), { onConflict: 'dot_number' });
@@ -1696,7 +1698,7 @@ export async function refreshOosOrders(supabase, { signal } = {}) {
     console.log(`[OOS] Expected rows: ${expected}`);
     if (expected === 0) throw new Error('count query returned 0 rows — $where filter may be broken');
 
-    const rows = await fetchAllSocrata(OOS_DS, where, 'OOS');
+    const rows = await fetchAllSocrata(OOS_DS, where, 'OOS', { signal });
 
     if (rows.length < expected) {
       throw new Error(`INCOMPLETE: fetched ${rows.length} of ${expected} — aborting, table unchanged`);
@@ -1721,6 +1723,7 @@ export async function refreshOosOrders(supabase, { signal } = {}) {
     console.log(`[OOS] ${rows.length} raw → ${dbRows.length} after dedup`);
 
     for (let i = 0; i < dbRows.length; i += 200) {
+      if (signal?.aborted) throw new Error('aborted');
       const { error } = await supabase
         .from('oos_orders')
         .upsert(dbRows.slice(i, i + 200), { onConflict: 'dot_number,oos_date,oos_reason' });
@@ -1870,6 +1873,7 @@ export async function refreshSaferRevocations(supabase, { signal } = {}) {
       }
 
       for (let b = 0; b < dbPage.length; b += 500) {
+        if (signal?.aborted) throw new Error('aborted');
         const batch = dbPage.slice(b, b + 500);
         let { error } = await supabase
           .from('safer_revocations')
@@ -1889,6 +1893,7 @@ export async function refreshSaferRevocations(supabase, { signal } = {}) {
       }
       if (upsertError) break;
       for (let b = 0; b < dbNotices.length; b += 500) {
+        if (signal?.aborted) throw new Error('aborted');
         const batch = dbNotices.slice(b, b + 500);
         let { error } = await supabase
           .from('safer_revocation_notices')
@@ -1950,7 +1955,7 @@ export async function refreshMotusSuspensions(supabase, { signal } = {}) {
     console.log(`[MOTUS] Expected rows: ${expected}`);
     if (expected === 0) throw new Error('count query returned 0 rows — $where filter may be broken');
 
-    const rows = await fetchAllSocrata(MOTUS_DS, where, 'MOTUS');
+    const rows = await fetchAllSocrata(MOTUS_DS, where, 'MOTUS', { signal });
 
     if (rows.length < expected) {
       throw new Error(`INCOMPLETE: fetched ${rows.length} of ${expected} — aborting, table unchanged`);
@@ -1990,12 +1995,14 @@ export async function refreshMotusSuspensions(supabase, { signal } = {}) {
     console.log(`[MOTUS] ${rows.length} raw → ${dbRows.length} suspensions, ${dbNotices.length} notices`);
 
     for (let i = 0; i < dbRows.length; i += 200) {
+      if (signal?.aborted) throw new Error('aborted');
       const { error } = await supabase
         .from('motus_suspensions')
         .upsert(dbRows.slice(i, i + 200), { onConflict: 'dot_number,effective_date,order_type_desc' });
       if (error) throw new Error(`Upsert error at offset ${i}: ${error.message}`);
     }
     for (let i = 0; i < dbNotices.length; i += 200) {
+      if (signal?.aborted) throw new Error('aborted');
       const { error } = await supabase
         .from('motus_suspension_notices')
         .upsert(dbNotices.slice(i, i + 200), { onConflict: 'dot_number,docket_number,op_auth_type' });
@@ -2138,7 +2145,7 @@ export async function refreshAuthorityCache(supabase, { signal } = {}) {
     // Fetch all rows sorted by usdot_number, status_change_date
     const allRows = await fetchAllSocrata(AUTH_HIST_DS,
       '1=1',  // no filter — we need all rows
-      'AUTH-CACHE');
+      'AUTH-CACHE', { signal });
 
     if (allRows.length < expected * 0.95) {
       throw new Error(`INCOMPLETE: fetched ${allRows.length} of ${expected} — aborting`);
@@ -2166,6 +2173,7 @@ export async function refreshAuthorityCache(supabase, { signal } = {}) {
     let from = 0;
     const PAGE = 1000;
     while (true) {
+      if (signal?.aborted) throw new Error('aborted');
       const { data, error } = await supabase
         .from('fmcsa_authority_cache')
         .select('dot_number,earliest_grant_date,earliest_event_date,earliest_event_reason,reinstatement')
@@ -2208,6 +2216,7 @@ export async function refreshAuthorityCache(supabase, { signal } = {}) {
       totalChanged++;
 
       if (batch.length >= BATCH) {
+        if (signal?.aborted) throw new Error('aborted');
         const { error } = await supabase
           .from('fmcsa_authority_cache')
           .upsert(batch, { onConflict: 'dot_number' });
@@ -2353,6 +2362,7 @@ export async function refreshCensusCache(supabase, { signal } = {}) {
 
   // Batch upsert (500 rows per call, one retry on failure — same as REVOKE)
   for (let b = 0; b < upsertRows.length; b += 500) {
+    if (signal?.aborted) throw new Error('aborted');
     const batch = upsertRows.slice(b, b + 500);
     let { error } = await supabase
       .from('chameleon_cache')

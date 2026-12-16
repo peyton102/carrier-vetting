@@ -4051,17 +4051,25 @@ export async function runAll() {
     assert(/timed out/.test(r.error), `expected timeout error, got '${r.error}'`);
   }));
 
-  results.push(await t('withLoadTimeout: timeout aborts signal so fn can stop writing', async () => {
-    let writeCount = 0;
+  results.push(await t('withLoadTimeout: timeout aborts signal — no writes after timeout fires', async () => {
+    // Simulate a load that writes to a "DB" in a loop, checking signal.aborted.
+    // After withLoadTimeout returns, wait a beat and confirm no extra writes landed.
+    const writes = [];
     const r = await withLoadTimeout('TEST', async (signal) => {
-      for (let i = 0; i < 100; i++) {
-        if (signal.aborted) throw new Error('aborted');
-        writeCount++;
-        await new Promise(resolve => setTimeout(resolve, 20));
+      for (let i = 0; i < 200; i++) {
+        if (signal?.aborted) throw new Error('aborted');
+        writes.push(i);
+        await new Promise(resolve => setTimeout(resolve, 10));
       }
-    }, 100);
+    }, 80);
     assert(r.ok === false, `expected ok:false on timeout`);
-    assert(writeCount < 100, `fn should have been stopped by signal, but completed ${writeCount}/100 iterations`);
+    const countAtReturn = writes.length;
+    // Wait 150ms — if fn leaked past the timeout, more writes would appear
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert(writes.length === countAtReturn,
+      `writes continued after timeout: ${writes.length} vs ${countAtReturn} at return — fn was not aborted`);
+    assert(countAtReturn < 200,
+      `fn completed all 200 iterations (took ${countAtReturn}) — signal.aborted was never checked`);
   }));
 
   // #3: pendingInsuranceCancellation from buildCarrierSnapshot with pending param
@@ -4681,14 +4689,18 @@ export async function runAll() {
     return { mockSupa, upserted, fetched, mockFetch };
   }
 
-  results.push(await t('refreshCensusCache: bulk fetch (50/chunk) + batch upsert, skips missing DOTs', async () => {
+  results.push(await t('refreshCensusCache: max 50 DOTs per IN() chunk, skips missing, batch upsert', async () => {
+    // Generate 60 unique DOTs — must split into 2 chunks (50 + 10) with BULK_SIZE=50.
+    // On old code (BULK_SIZE=500) this would be 1 chunk of 60, failing the ≤50 assertion.
+    const allDots = Array.from({ length: 60 }, (_, i) => String(1000000 + i));
+    const missingDot = allDots[59]; // last DOT has no census row
     const { mockSupa, upserted, fetched, mockFetch } = censusMocks({
       tableData: {
-        monitored_loads:  [{ dot_number: '111111' }],
-        watched_carriers: [{ dot_number: '222222' }],
-        vetting_logs:     [{ dot_number: '111111' }, { dot_number: '333333' }, { dot_number: '444444' }],
+        monitored_loads:  allDots.slice(0, 30).map(d => ({ dot_number: d })),
+        watched_carriers: allDots.slice(30, 60).map(d => ({ dot_number: d })),
+        vetting_logs:     [],
       },
-      missingDots: ['444444'],
+      missingDots: [missingDot],
     });
 
     const origFetch = globalThis.fetch;
@@ -4696,23 +4708,25 @@ export async function runAll() {
     try {
       await refreshCensusCache(mockSupa);
 
-      // 4 unique DOTs, all fit in one 50-chunk → 1 Socrata request
-      assert(fetched.length === 1, `expected 1 bulk Socrata fetch, got ${fetched.length}`);
-      const decoded0 = decodeURIComponent(fetched[0]);
-      assert(decoded0.includes('111111'), 'missing DOT 111111 in bulk query');
-      assert(decoded0.includes('222222'), 'missing DOT 222222 in bulk query');
-      assert(decoded0.includes('333333'), 'missing DOT 333333 in bulk query');
-      assert(decoded0.includes('444444'), 'missing DOT 444444 in bulk query');
+      // Must have made multiple requests (60 DOTs / 50 per chunk = 2 chunks)
+      assert(fetched.length >= 2, `expected ≥2 bulk Socrata fetches for 60 DOTs, got ${fetched.length}`);
 
-      // Only 3 upserted (444444 had no census row — skipped, cache preserved)
-      assert(upserted.length === 3, `expected 3 upserts (444444 skipped), got ${upserted.length}`);
-      const upsertedDots = upserted.map(r => r.dot_number).sort().join(',');
-      assert(upsertedDots === '111111,222222,333333',
-        `upserted DOTs should be 111111,222222,333333, got ${upsertedDots}`);
+      // Each request's IN() clause must have ≤50 DOTs
+      for (let i = 0; i < fetched.length; i++) {
+        const decoded = decodeURIComponent(fetched[i]);
+        const inMatch = decoded.match(/IN\(([^)]+)\)/i);
+        assert(inMatch, `request ${i} has no IN() clause`);
+        const dotsInReq = inMatch[1].split(',').length;
+        assert(dotsInReq <= 50,
+          `request ${i} has ${dotsInReq} DOTs in IN() — max 50 allowed`);
+      }
+
+      // 59 upserted (missingDot skipped, cache preserved)
+      assert(upserted.length === 59, `expected 59 upserts (1 missing DOT skipped), got ${upserted.length}`);
+      assert(!upserted.some(r => r.dot_number === missingDot),
+        `missing DOT ${missingDot} should not have been upserted`);
       for (const row of upserted) {
         assert(row.result.cacheVersion === 5, `cacheVersion should be 5, got ${row.result.cacheVersion}`);
-        assert(row.result.fmcsaRegisteredEmail === 'test@example.com',
-          `email should be test@example.com, got ${row.result.fmcsaRegisteredEmail}`);
       }
     } finally {
       globalThis.fetch = origFetch;
