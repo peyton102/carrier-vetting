@@ -2300,43 +2300,66 @@ export async function refreshCensusCache(supabase) {
   const chunks = [];
   for (let i = 0; i < dots.length; i += BULK_SIZE) chunks.push(dots.slice(i, i + BULK_SIZE));
 
-  let updated = 0, errors = 0;
+  let updated = 0, errors = 0, noRow = 0;
+  // Collect all upsert rows from bulk fetches, then batch-upsert.
+  const upsertRows = [];
+
   // Process PARALLEL chunks at a time
   for (let i = 0; i < chunks.length; i += PARALLEL) {
     const group = chunks.slice(i, i + PARALLEL);
     const maps = await Promise.allSettled(group.map(c => fetchChunk(c)));
 
-    for (const m of maps) {
+    for (let g = 0; g < maps.length; g++) {
+      const m = maps[g];
       if (m.status === 'rejected') { errors++; continue; }
       const byDot = m.value;
-      // Upsert each returned row into chameleon_cache
-      for (const [dot, self] of byDot) {
-        try {
-          const now = new Date().toISOString();
-          await supabase.from('chameleon_cache').upsert({
-            dot_number: dot,
-            pulled_at: now,
-            result: {
-              cacheVersion:           5,
-              notReviewed:            false,
-              matches:                [],
-              selfEnforcement:        [],
-              fmcsaRegisteredEmail:   self.email_address || null,
-              fmcsaRegisteredPhone:   self.phone || null,
-              fmcsaRegisteredAddress: (self.phy_street && self.phy_city && self.phy_state)
-                ? `${self.phy_street}, ${self.phy_city}, ${self.phy_state}` : null,
-              contactChange:          null,
-              enforcementTablesLoadedAt: null,
-            },
-          }, { onConflict: 'dot_number' });
-          updated++;
-        } catch (e) {
-          console.warn(`[CENSUS-CACHE] upsert failed DOT ${dot}: ${e.message}`);
-          errors++;
-        }
+      const chunk = group[g];
+      for (const dot of chunk) {
+        const self = byDot.get(dot);
+        if (!self) { noRow++; continue; }  // no census row — don't overwrite existing cache
+        const now = new Date().toISOString();
+        upsertRows.push({
+          dot_number: dot,
+          pulled_at: now,
+          result: {
+            cacheVersion:           5,
+            notReviewed:            false,
+            matches:                [],
+            selfEnforcement:        [],
+            fmcsaRegisteredEmail:   self.email_address || null,
+            fmcsaRegisteredPhone:   self.phone || null,
+            fmcsaRegisteredAddress: (self.phy_street && self.phy_city && self.phy_state)
+              ? `${self.phy_street}, ${self.phy_city}, ${self.phy_state}` : null,
+            contactChange:          null,
+            enforcementTablesLoadedAt: null,
+          },
+        });
       }
     }
     if (i + PARALLEL < chunks.length) await new Promise(r => setTimeout(r, 500));
   }
-  console.log(`[CENSUS-CACHE] Done — ${updated} updated, ${errors} errors, ${dots.length - updated - errors} no CC row`);
+
+  // Batch upsert (500 rows per call, one retry on failure — same as REVOKE)
+  for (let b = 0; b < upsertRows.length; b += 500) {
+    const batch = upsertRows.slice(b, b + 500);
+    let { error } = await supabase
+      .from('chameleon_cache')
+      .upsert(batch, { onConflict: 'dot_number' });
+    if (error) {
+      console.warn(`[CENSUS-CACHE] Upsert error at offset ${b} (${error.message}), retrying batch…`);
+      const retry = await supabase
+        .from('chameleon_cache')
+        .upsert(batch, { onConflict: 'dot_number' });
+      if (retry.error) {
+        console.error(`[CENSUS-CACHE] Retry failed at offset ${b}: ${retry.error.message}`);
+        errors += batch.length;
+        continue;
+      }
+      console.log(`[CENSUS-CACHE] Retry succeeded at offset ${b}`);
+    }
+    updated += batch.length;
+  }
+
+  if (noRow > 0) console.log(`[CENSUS-CACHE] ${noRow} DOTs had no census row — existing cache preserved`);
+  console.log(`[CENSUS-CACHE] Done — ${updated} updated, ${errors} errors, ${noRow} no census row`);
 }

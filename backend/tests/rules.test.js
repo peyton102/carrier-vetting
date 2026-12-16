@@ -4620,12 +4620,12 @@ export async function runAll() {
   }));
 
   // ── Census cache refresh: collects DOTs + upserts v5 ──────────────────────
-  results.push(await t('refreshCensusCache: collects DOTs from loads/watches/logs and upserts v5', async () => {
+  results.push(await t('refreshCensusCache: bulk fetch + batch upsert, skips missing DOTs', async () => {
     const upserted = [];
     const tableData = {
       monitored_loads:  [{ dot_number: '111111' }],
       watched_carriers: [{ dot_number: '222222' }],
-      vetting_logs:     [{ dot_number: '111111' }, { dot_number: '333333' }],
+      vetting_logs:     [{ dot_number: '111111' }, { dot_number: '333333' }, { dot_number: '444444' }],
     };
     const mockSupa = {
       from(table) {
@@ -4636,8 +4636,9 @@ export async function runAll() {
           eq()      { return resolved; },
           gte()     { return resolved; },
           is()      { return resolved; },
-          upsert(row) {
-            upserted.push(row);
+          upsert(rowOrArr, _opts) {
+            const arr = Array.isArray(rowOrArr) ? rowOrArr : [rowOrArr];
+            upserted.push(...arr);
             return Promise.resolve({ data: null, error: null });
           },
         };
@@ -4660,26 +4661,31 @@ export async function runAll() {
       // Bulk query — decode URL then parse requested DOTs from IN(...) clause
       const decoded = decodeURIComponent(u);
       const inMatch = decoded.match(/IN\(([^)]+)\)/i);
-      const dots = inMatch ? inMatch[1].split(',').map(s => s.trim()) : [];
+      const reqDots = inMatch ? inMatch[1].split(',').map(s => s.trim()) : [];
+      // DOT 444444 has no census row — omit it from response
       return {
         ok: true,
         status: 200,
-        json: async () => dots.map(makeCensusRow),
+        json: async () => reqDots.filter(d => d !== '444444').map(makeCensusRow),
       };
     };
 
     try {
       await refreshCensusCache(mockSupa);
 
-      // With bulk queries (500/batch), 3 DOTs → 1 Socrata request
+      // 4 unique DOTs, 1 bulk Socrata request (all fit in one 500-chunk)
       assert(fetched.length === 1, `expected 1 bulk Socrata fetch, got ${fetched.length}`);
-      // The single bulk URL should contain all 3 DOTs (URL-encoded)
       const decoded0 = decodeURIComponent(fetched[0]);
       assert(decoded0.includes('111111'), 'missing DOT 111111 in bulk query');
       assert(decoded0.includes('222222'), 'missing DOT 222222 in bulk query');
       assert(decoded0.includes('333333'), 'missing DOT 333333 in bulk query');
-      // All 3 upserted to chameleon_cache with cacheVersion 5
-      assert(upserted.length === 3, `expected 3 upserts, got ${upserted.length}`);
+      assert(decoded0.includes('444444'), 'missing DOT 444444 in bulk query');
+
+      // Only 3 upserted (444444 had no census row — skipped, cache preserved)
+      assert(upserted.length === 3, `expected 3 upserts (444444 skipped), got ${upserted.length}`);
+      const upsertedDots = upserted.map(r => r.dot_number).sort().join(',');
+      assert(upsertedDots === '111111,222222,333333',
+        `upserted DOTs should be 111111,222222,333333, got ${upsertedDots}`);
       for (const row of upserted) {
         assert(row.result.cacheVersion === 5, `cacheVersion should be 5, got ${row.result.cacheVersion}`);
         assert(row.result.fmcsaRegisteredEmail === 'test@example.com',
