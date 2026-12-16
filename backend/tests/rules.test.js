@@ -4723,11 +4723,12 @@ export async function runAll() {
       const csvReqs = fetched.filter(u => decodeURIComponent(u).includes('.csv'));
       assert(csvReqs.length >= 1, `expected at least 1 CSV stream request, got ${csvReqs.length}`);
 
-      // CSV requests must use $order/$limit/$offset, not $where
+      // CSV request must use $limit, but NOT $order or $offset (causes 429s)
       for (const req of csvReqs) {
         const d = decodeURIComponent(req);
-        assert(d.includes('$order'), `CSV request missing $order: ${d}`);
         assert(d.includes('$limit'), `CSV request missing $limit: ${d}`);
+        assert(!d.includes('$order'), `CSV request must NOT use $order (causes 429): ${d}`);
+        assert(!d.includes('$offset'), `CSV request must NOT use $offset: ${d}`);
         assert(!d.includes('$where'), `CSV request must NOT use $where: ${d}`);
       }
 

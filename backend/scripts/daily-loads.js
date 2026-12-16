@@ -26,10 +26,10 @@ console.log('[DAILY] Starting enforcement table refresh…');
 
 // Per-step timeout overrides (ms).
 // REVOKE: ~87 pages + upserts → 20 min.
-// CENSUS-CACHE: streams full 4.5M-row CSV (~90 pages × 3s spacing) → 60 min.
-const SIXTY_MIN  = 60 * 60 * 1000;
-const TWENTY_MIN = 20 * 60 * 1000;
-const TEN_MIN    = 10 * 60 * 1000;
+// CENSUS-CACHE: single CSV stream of 4.5M rows (~90s) + upserts → 15 min.
+const TWENTY_MIN  = 20 * 60 * 1000;
+const FIFTEEN_MIN = 15 * 60 * 1000;
+const TEN_MIN     = 10 * 60 * 1000;
 
 const steps = [
   ['INSUR',        TEN_MIN,    (sig) => refreshInsuranceCancellations(supabase, { signal: sig })],
@@ -38,7 +38,7 @@ const steps = [
   ['MOTUS',        TEN_MIN,    (sig) => refreshMotusSuspensions(supabase, { signal: sig })],
   ['AUTH-CACHE',   TEN_MIN,    (sig) => refreshAuthorityCache(supabase, { signal: sig })],
   ['POST-REFRESH', TEN_MIN,    (sig) => runPostRefreshChecks(supabase, { signal: sig })],
-  ['CENSUS-CACHE', SIXTY_MIN,  (sig) => refreshCensusCache(supabase, { signal: sig })],
+  ['CENSUS-CACHE', FIFTEEN_MIN, (sig) => refreshCensusCache(supabase, { signal: sig })],
 ];
 
 const failures = [];
