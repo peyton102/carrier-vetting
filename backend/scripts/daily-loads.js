@@ -24,19 +24,23 @@ const supabase = createClient(
 logSocrataTokenStatus('[DAILY]');
 console.log('[DAILY] Starting enforcement table refresh…');
 
+// Per-step timeout overrides (ms). REVOKE is ~87 pages + upserts → needs 20 min.
+const TWENTY_MIN = 20 * 60 * 1000;
+const TEN_MIN    = 10 * 60 * 1000;
+
 const steps = [
-  ['INSUR',        () => refreshInsuranceCancellations(supabase)],
-  ['OOS',          () => refreshOosOrders(supabase)],
-  ['REVOKE',       () => refreshSaferRevocations(supabase)],
-  ['MOTUS',        () => refreshMotusSuspensions(supabase)],
-  ['AUTH-CACHE',   () => refreshAuthorityCache(supabase)],
-  ['POST-REFRESH', () => runPostRefreshChecks(supabase)],
-  ['CENSUS-CACHE', () => refreshCensusCache(supabase)],
+  ['INSUR',        TEN_MIN,    (sig) => refreshInsuranceCancellations(supabase, { signal: sig })],
+  ['OOS',          TEN_MIN,    (sig) => refreshOosOrders(supabase, { signal: sig })],
+  ['REVOKE',       TWENTY_MIN, (sig) => refreshSaferRevocations(supabase, { signal: sig })],
+  ['MOTUS',        TEN_MIN,    (sig) => refreshMotusSuspensions(supabase, { signal: sig })],
+  ['AUTH-CACHE',   TEN_MIN,    (sig) => refreshAuthorityCache(supabase, { signal: sig })],
+  ['POST-REFRESH', TEN_MIN,    (sig) => runPostRefreshChecks(supabase, { signal: sig })],
+  ['CENSUS-CACHE', TEN_MIN,    (sig) => refreshCensusCache(supabase, { signal: sig })],
 ];
 
 const failures = [];
-for (const [tag, fn] of steps) {
-  const result = await withLoadTimeout(tag, fn);
+for (const [tag, timeoutMs, fn] of steps) {
+  const result = await withLoadTimeout(tag, fn, timeoutMs);
   if (!result.ok) failures.push(`${tag}: ${result.error}`);
 }
 

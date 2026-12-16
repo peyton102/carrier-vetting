@@ -1210,7 +1210,7 @@ export async function runWatchedCarriersCheck(supabase, tenantId = null) {
 // Dedup: skip if an unacknowledged alert exists for the same DOT + alert type +
 // issue fingerprint.
 
-export async function runPostRefreshChecks(supabase) {
+export async function runPostRefreshChecks(supabase, { signal } = {}) {
   console.log('[POST-REFRESH] Starting insurance & authority checks…');
   const webKey = process.env.FMCSA_WEBKEY || null;
   if (!webKey) { console.warn('[POST-REFRESH] No FMCSA_WEBKEY — skipping'); return; }
@@ -1495,19 +1495,29 @@ async function fetchAllSocrata(dataset, whereClause, tag) {
   return results;
 }
 
-// Races a load function against a hard time limit.  On timeout, logs "Load failed"
-// so the load never goes silent even if a Supabase call hangs indefinitely.
-// Returns { ok: true } on success, { ok: false, error } on failure.
+// Races a load function against a hard time limit.  On timeout, aborts the load
+// via AbortSignal so a timed-out load can't keep writing to the database.
+// Returns { ok: true, elapsedMs } on success, { ok: false, error, elapsedMs } on failure.
+// The fn receives an AbortSignal as its first argument.
 export async function withLoadTimeout(tag, fn, timeoutMs = 10 * 60 * 1000) {
+  const ac = new AbortController();
+  const t0 = Date.now();
   const timer = new Promise((_, reject) =>
-    setTimeout(() => reject(new Error(`timed out after ${timeoutMs / 60000}min`)), timeoutMs)
+    setTimeout(() => { ac.abort(); reject(new Error('timeout')); }, timeoutMs)
   );
   try {
-    await Promise.race([fn(), timer]);
-    return { ok: true };
+    await Promise.race([fn(ac.signal), timer]);
+    const elapsedMs = Date.now() - t0;
+    console.log(`[${tag}] Finished in ${(elapsedMs / 1000).toFixed(1)}s`);
+    return { ok: true, elapsedMs };
   } catch (e) {
-    console.error(`[${tag}] Load failed: ${e.message}`);
-    return { ok: false, error: e.message };
+    ac.abort();   // ensure signal fires even on non-timeout errors
+    const elapsedMs = Date.now() - t0;
+    const msg = ac.signal.aborted && e.message === 'timeout'
+      ? `timed out after ${(timeoutMs / 60000).toFixed(1)}min`
+      : e.message;
+    console.error(`[${tag}] Load failed (${(elapsedMs / 1000).toFixed(1)}s): ${msg}`);
+    return { ok: false, error: msg, elapsedMs };
   }
 }
 
@@ -1531,7 +1541,7 @@ async function batchedSweep(supabase, tag, table, cutoff) {
   return true;
 }
 
-export async function refreshInsuranceCancellations(supabase) {
+export async function refreshInsuranceCancellations(supabase, { signal } = {}) {
   console.log('[INSUR] Starting BIPD cancellation refresh…');
   const todayYmd     = toYmd();
   // Fetch ALL BMC-35 rows (past + future) so we can flag lapsed carriers too.
@@ -1670,7 +1680,7 @@ function fourYearsAgoIso() {
   return d.toISOString().slice(0, 10);
 }
 
-export async function refreshOosOrders(supabase) {
+export async function refreshOosOrders(supabase, { signal } = {}) {
   console.log('[OOS] Starting OOS orders refresh…');
   const jobStartedAt = new Date().toISOString();
   // Load all active (unrescinded) orders plus any order in the last 4 years (covers the
@@ -1733,7 +1743,7 @@ export async function refreshOosOrders(supabase) {
   }
 }
 
-export async function refreshSaferRevocations(supabase) {
+export async function refreshSaferRevocations(supabase, { signal } = {}) {
   console.log('[REVOKE] Starting SAFER revocations refresh…');
   const jobStartedAt = new Date().toISOString();
   // Involuntary only + last 4 years — filters out the ~1.3M historical voluntary rows
@@ -1806,6 +1816,7 @@ export async function refreshSaferRevocations(supabase) {
     let   upsertError = false;
 
     while (true) {
+      if (signal?.aborted) throw new Error('aborted');
       const url = `${SOCRATA_BASE}/${REVOKE_DS}.json?$where=${encodeURIComponent(where)}&$limit=${limit}&$offset=${offset}`;
       const res = await socrataFetch(url, { mode: 'cron', timeoutMs: 30_000, tag: '[REVOKE]', label: `page offset=${offset}` });
       const page = await res.json();
@@ -1926,7 +1937,7 @@ export async function refreshSaferRevocations(supabase) {
   }
 }
 
-export async function refreshMotusSuspensions(supabase) {
+export async function refreshMotusSuspensions(supabase, { signal } = {}) {
   console.log('[MOTUS] Starting Motus suspensions refresh…');
   const jobStartedAt = new Date().toISOString();
   const where        = `upper(order1_type_desc) LIKE '%INVOLUNTARY%'`;
@@ -2111,7 +2122,7 @@ function processAuthHistRows(carrierRows) {
   return { earliest_grant_date: earliestGrantDate, earliest_event_date: earliestEventDate, earliest_event_reason: earliestEventReason, reinstatement };
 }
 
-export async function refreshAuthorityCache(supabase) {
+export async function refreshAuthorityCache(supabase, { signal } = {}) {
   console.log('[AUTH-CACHE] Starting authority history cache refresh…');
   const jobStartedAt = new Date().toISOString();
 
@@ -2255,7 +2266,7 @@ export async function refreshAuthorityCache(supabase) {
 // when the live Socrata call fails at vetting time.
 const CC_DS = 'az4n-8mr2';
 
-export async function refreshCensusCache(supabase) {
+export async function refreshCensusCache(supabase, { signal } = {}) {
   console.log('[CENSUS-CACHE] Starting census cache refresh…');
   const cutoff90 = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
 
@@ -2273,10 +2284,10 @@ export async function refreshCensusCache(supabase) {
   console.log(`[CENSUS-CACHE] ${dots.length} unique DOTs to refresh`);
   if (!dots.length) return;
 
-  // Bulk Socrata queries — 500 DOTs per request to avoid per-DOT overhead.
-  // At 500/req with 3 parallel, 50k DOTs = 100 requests ≈ 1-2 minutes.
-  const BULK_SIZE = 500;
-  const PARALLEL  = 3;
+  // Bulk Socrata queries — 50 DOTs per IN() keeps URLs well under server limits.
+  // At 50/req with 5 parallel, 50k DOTs = 1000 requests in 200 groups ≈ 3-5 minutes.
+  const BULK_SIZE = 50;
+  const PARALLEL  = 5;
   const SELECT = 'dot_number,legal_name,phone,email_address,company_officer_1,company_officer_2,phy_street,phy_city,phy_state,safety_rating,mcs150_date';
 
   /** Fetch a chunk of DOTs from Socrata in one request → Map<dot, row>. */
@@ -2306,6 +2317,7 @@ export async function refreshCensusCache(supabase) {
 
   // Process PARALLEL chunks at a time
   for (let i = 0; i < chunks.length; i += PARALLEL) {
+    if (signal?.aborted) throw new Error('aborted');
     const group = chunks.slice(i, i + PARALLEL);
     const maps = await Promise.allSettled(group.map(c => fetchChunk(c)));
 
@@ -2362,4 +2374,5 @@ export async function refreshCensusCache(supabase) {
 
   if (noRow > 0) console.log(`[CENSUS-CACHE] ${noRow} DOTs had no census row — existing cache preserved`);
   console.log(`[CENSUS-CACHE] Done — ${updated} updated, ${errors} errors, ${noRow} no census row`);
+  if (errors > 0) throw new Error(`${errors} errors during census cache refresh`);
 }

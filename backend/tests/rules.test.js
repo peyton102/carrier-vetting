@@ -4032,21 +4032,36 @@ export async function runAll() {
   }));
 
   // #6: withLoadTimeout returns { ok: true } on success, { ok: false } on failure
-  results.push(await t('withLoadTimeout: success returns ok:true', async () => {
+  results.push(await t('withLoadTimeout: success returns ok:true with elapsedMs', async () => {
     const r = await withLoadTimeout('TEST', async () => {}, 5000);
     assert(r.ok === true, `expected ok:true, got ${JSON.stringify(r)}`);
+    assert(typeof r.elapsedMs === 'number', `expected elapsedMs number, got ${r.elapsedMs}`);
   }));
 
   results.push(await t('withLoadTimeout: failure returns ok:false with error', async () => {
     const r = await withLoadTimeout('TEST', async () => { throw new Error('boom'); }, 5000);
     assert(r.ok === false, `expected ok:false, got ${JSON.stringify(r)}`);
     assert(r.error === 'boom', `expected error 'boom', got '${r.error}'`);
+    assert(typeof r.elapsedMs === 'number', `expected elapsedMs number, got ${r.elapsedMs}`);
   }));
 
   results.push(await t('withLoadTimeout: timeout returns ok:false', async () => {
     const r = await withLoadTimeout('TEST', () => new Promise(() => {}), 100);
     assert(r.ok === false, `expected ok:false on timeout`);
     assert(/timed out/.test(r.error), `expected timeout error, got '${r.error}'`);
+  }));
+
+  results.push(await t('withLoadTimeout: timeout aborts signal so fn can stop writing', async () => {
+    let writeCount = 0;
+    const r = await withLoadTimeout('TEST', async (signal) => {
+      for (let i = 0; i < 100; i++) {
+        if (signal.aborted) throw new Error('aborted');
+        writeCount++;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    }, 100);
+    assert(r.ok === false, `expected ok:false on timeout`);
+    assert(writeCount < 100, `fn should have been stopped by signal, but completed ${writeCount}/100 iterations`);
   }));
 
   // #3: pendingInsuranceCancellation from buildCarrierSnapshot with pending param
@@ -4619,14 +4634,11 @@ export async function runAll() {
       `oosWinLabel should be "SAFER (as of 12/13/2026)", got "${serverFields.oosWinLabel}"`);
   }));
 
-  // ── Census cache refresh: collects DOTs + upserts v5 ──────────────────────
-  results.push(await t('refreshCensusCache: bulk fetch + batch upsert, skips missing DOTs', async () => {
+  // ── Census cache refresh ────────────────────────────────────────────────────
+
+  // Helper: build a mock supabase + mock fetch for census cache tests
+  function censusMocks({ tableData, upsertError, missingDots = [] }) {
     const upserted = [];
-    const tableData = {
-      monitored_loads:  [{ dot_number: '111111' }],
-      watched_carriers: [{ dot_number: '222222' }],
-      vetting_logs:     [{ dot_number: '111111' }, { dot_number: '333333' }, { dot_number: '444444' }],
-    };
     const mockSupa = {
       from(table) {
         const rows = tableData[table] ?? [];
@@ -4637,6 +4649,7 @@ export async function runAll() {
           gte()     { return resolved; },
           is()      { return resolved; },
           upsert(rowOrArr, _opts) {
+            if (upsertError) return Promise.resolve({ data: null, error: { message: upsertError } });
             const arr = Array.isArray(rowOrArr) ? rowOrArr : [rowOrArr];
             upserted.push(...arr);
             return Promise.resolve({ data: null, error: null });
@@ -4645,8 +4658,6 @@ export async function runAll() {
         return self;
       },
     };
-
-    const origFetch = globalThis.fetch;
     const fetched = [];
     const makeCensusRow = (dot) => ({
       dot_number: dot, legal_name: 'TEST CARRIER',
@@ -4655,25 +4666,37 @@ export async function runAll() {
       phy_street: '123 Main St', phy_city: 'Anytown', phy_state: 'IL',
       safety_rating: 'S', mcs150_date: '2026-01-01',
     });
-    globalThis.fetch = async (url) => {
+    const mockFetch = async (url) => {
       const u = typeof url === 'string' ? url : url.toString();
       fetched.push(u);
-      // Bulk query — decode URL then parse requested DOTs from IN(...) clause
       const decoded = decodeURIComponent(u);
       const inMatch = decoded.match(/IN\(([^)]+)\)/i);
       const reqDots = inMatch ? inMatch[1].split(',').map(s => s.trim()) : [];
-      // DOT 444444 has no census row — omit it from response
       return {
         ok: true,
         status: 200,
-        json: async () => reqDots.filter(d => d !== '444444').map(makeCensusRow),
+        json: async () => reqDots.filter(d => !missingDots.includes(d)).map(makeCensusRow),
       };
     };
+    return { mockSupa, upserted, fetched, mockFetch };
+  }
 
+  results.push(await t('refreshCensusCache: bulk fetch (50/chunk) + batch upsert, skips missing DOTs', async () => {
+    const { mockSupa, upserted, fetched, mockFetch } = censusMocks({
+      tableData: {
+        monitored_loads:  [{ dot_number: '111111' }],
+        watched_carriers: [{ dot_number: '222222' }],
+        vetting_logs:     [{ dot_number: '111111' }, { dot_number: '333333' }, { dot_number: '444444' }],
+      },
+      missingDots: ['444444'],
+    });
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = mockFetch;
     try {
       await refreshCensusCache(mockSupa);
 
-      // 4 unique DOTs, 1 bulk Socrata request (all fit in one 500-chunk)
+      // 4 unique DOTs, all fit in one 50-chunk → 1 Socrata request
       assert(fetched.length === 1, `expected 1 bulk Socrata fetch, got ${fetched.length}`);
       const decoded0 = decodeURIComponent(fetched[0]);
       assert(decoded0.includes('111111'), 'missing DOT 111111 in bulk query');
@@ -4691,6 +4714,36 @@ export async function runAll() {
         assert(row.result.fmcsaRegisteredEmail === 'test@example.com',
           `email should be test@example.com, got ${row.result.fmcsaRegisteredEmail}`);
       }
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }));
+
+  results.push(await t('refreshCensusCache: errors > 0 throws so withLoadTimeout reports failure', async () => {
+    const { mockSupa, fetched, mockFetch } = censusMocks({
+      tableData: {
+        monitored_loads:  [{ dot_number: '111111' }],
+        watched_carriers: [],
+        vetting_logs:     [],
+      },
+      upsertError: 'DB connection refused',  // both attempts fail
+    });
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = mockFetch;
+    try {
+      let threw = false;
+      try {
+        await refreshCensusCache(mockSupa);
+      } catch (e) {
+        threw = true;
+        assert(/error/.test(e.message), `expected error message about errors, got "${e.message}"`);
+      }
+      assert(threw, 'refreshCensusCache should throw when errors > 0');
+
+      // And withLoadTimeout should surface it
+      const r = await withLoadTimeout('CENSUS-CACHE', () => refreshCensusCache(mockSupa), 5000);
+      assert(r.ok === false, `expected ok:false, got ${JSON.stringify(r)}`);
     } finally {
       globalThis.fetch = origFetch;
     }
