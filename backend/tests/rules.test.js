@@ -4644,8 +4644,23 @@ export async function runAll() {
 
   // ── Census cache refresh ────────────────────────────────────────────────────
 
+  // Helper: build a ReadableStream from a string (for mocking res.body.getReader())
+  function stringToReadableStream(str) {
+    const encoded = new TextEncoder().encode(str);
+    return new ReadableStream({
+      start(controller) {
+        // Deliver in small chunks to exercise the streaming parser
+        const CHUNK = 128;
+        for (let i = 0; i < encoded.length; i += CHUNK) {
+          controller.enqueue(encoded.slice(i, i + CHUNK));
+        }
+        controller.close();
+      },
+    });
+  }
+
   // Helper: build a mock supabase + mock fetch for census cache tests (CSV stream)
-  function censusMocks({ tableData, upsertError, csvRows = [], fallbackJson = {} }) {
+  function censusMocks({ tableData, upsertError, csvRows = [], fallbackJson = {}, csvFail = false }) {
     const upserted = [];
     const mockSupa = {
       from(table) {
@@ -4671,13 +4686,14 @@ export async function runAll() {
       const u = typeof url === 'string' ? url : url.toString();
       fetched.push(u);
       const decoded = decodeURIComponent(u);
-      // CSV stream request: .csv endpoint with $order/$limit/$offset
+      // CSV stream request
       if (decoded.includes('.csv')) {
+        if (csvFail) throw new Error('simulated stream failure');
         const header = '"dot_number","phone","email_address","phy_street","phy_city","phy_state"';
         const body = [header, ...csvRows].join('\n');
-        return { ok: true, status: 200, text: async () => body };
+        return { ok: true, status: 200, body: stringToReadableStream(body) };
       }
-      // Per-DOT JSON fallback: .json with $where=dot_number=N
+      // Per-DOT JSON fallback
       if (decoded.includes('.json')) {
         const eqMatch = decoded.match(/dot_number=(\d+)/);
         const dot = eqMatch ? eqMatch[1] : null;
@@ -4686,14 +4702,14 @@ export async function runAll() {
         }
         return { ok: true, status: 200, json: async () => [] };
       }
-      return { ok: true, status: 200, text: async () => '', json: async () => [] };
+      return { ok: true, status: 200, body: stringToReadableStream(''), json: async () => [] };
     };
     return { mockSupa, upserted, fetched, mockFetch };
   }
 
-  results.push(await t('refreshCensusCache: CSV stream matches target DOTs, fallback for missing, batch upsert', async () => {
-    // CSV stream contains DOTs 111111, 222222, 333333 but NOT 444444.
-    // 444444 should trigger per-DOT JSON fallback.
+  results.push(await t('refreshCensusCache: completed stream + unmatched DOT → no fallback, no error', async () => {
+    // Stream completes fully. DOT 444444 is in the target set but NOT in the CSV.
+    // Since stream completed, 444444 is "no census row" — no fallback, no error.
     const { mockSupa, upserted, fetched, mockFetch } = censusMocks({
       tableData: {
         monitored_loads:  [{ dot_number: '111111' }],
@@ -4717,42 +4733,33 @@ export async function runAll() {
     const origFetch = globalThis.fetch;
     globalThis.fetch = mockFetch;
     try {
+      // Must NOT throw (no errors — 444444 is simply absent from census)
       await refreshCensusCache(mockSupa);
 
-      // Must have at least one .csv request (the stream)
+      // CSV stream used, no $order/$offset/$where
       const csvReqs = fetched.filter(u => decodeURIComponent(u).includes('.csv'));
       assert(csvReqs.length >= 1, `expected at least 1 CSV stream request, got ${csvReqs.length}`);
-
-      // CSV request must use $limit, but NOT $order or $offset (causes 429s)
       for (const req of csvReqs) {
         const d = decodeURIComponent(req);
         assert(d.includes('$limit'), `CSV request missing $limit: ${d}`);
-        assert(!d.includes('$order'), `CSV request must NOT use $order (causes 429): ${d}`);
+        assert(!d.includes('$order'), `CSV request must NOT use $order: ${d}`);
         assert(!d.includes('$offset'), `CSV request must NOT use $offset: ${d}`);
         assert(!d.includes('$where'), `CSV request must NOT use $where: ${d}`);
       }
 
-      // 444444 not in CSV → per-DOT JSON fallback
+      // NO JSON fallback calls — stream completed, unmatched DOTs are "no census row"
       const jsonReqs = fetched.filter(u => decodeURIComponent(u).includes('.json'));
-      assert(jsonReqs.length >= 1, `expected at least 1 JSON fallback request, got ${jsonReqs.length}`);
-      const fallbackDecoded = decodeURIComponent(jsonReqs[0]);
-      assert(fallbackDecoded.includes('dot_number=444444'),
-        `fallback should query DOT 444444, got: ${fallbackDecoded}`);
+      assert(jsonReqs.length === 0,
+        `expected 0 JSON fallback requests (stream completed), got ${jsonReqs.length}`);
 
-      // All 4 DOTs upserted (3 from stream + 1 from fallback)
-      assert(upserted.length === 4, `expected 4 upserts, got ${upserted.length}`);
+      // Only 3 DOTs upserted (444444 has no census row, 999999 not in target set)
+      assert(upserted.length === 3, `expected 3 upserts, got ${upserted.length}`);
       const upsertedDots = upserted.map(r => r.dot_number).sort().join(',');
-      assert(upsertedDots === '111111,222222,333333,444444',
-        `upserted DOTs should be 111111,222222,333333,444444, got ${upsertedDots}`);
-
-      // 999999 (not in target set) must NOT be upserted
-      assert(!upserted.some(r => r.dot_number === '999999'),
-        'DOT 999999 (not in target set) should not be upserted');
+      assert(upsertedDots === '111111,222222,333333',
+        `upserted DOTs should be 111111,222222,333333, got ${upsertedDots}`);
 
       for (const row of upserted) {
         assert(row.result.cacheVersion === 5, `cacheVersion should be 5, got ${row.result.cacheVersion}`);
-        assert(row.result.fmcsaRegisteredEmail != null,
-          `email should not be null for DOT ${row.dot_number}`);
       }
     } finally {
       globalThis.fetch = origFetch;

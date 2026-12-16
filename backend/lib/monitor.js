@@ -2307,6 +2307,31 @@ export async function refreshCensusCache(supabase, { signal } = {}) {
   let scanned = 0, matched = 0, errors = 0, peakRss = 0;
   const upsertRows = [];
 
+  function processCsvLine(line) {
+    if (!line.trim() || line.startsWith('"dot_number"')) return;
+    scanned++;
+    const cols = line.split(',').map(c => c.replace(/^"|"$/g, ''));
+    const dot = cols[0]?.trim();
+    if (!dot || !dotSet.has(dot)) return;
+    matched++;
+    upsertRows.push({
+      dot_number: dot,
+      pulled_at: new Date().toISOString(),
+      result: {
+        cacheVersion:           5,
+        notReviewed:            false,
+        matches:                [],
+        selfEnforcement:        [],
+        fmcsaRegisteredEmail:   cols[2] || null,
+        fmcsaRegisteredPhone:   cols[1] || null,
+        fmcsaRegisteredAddress: (cols[3] && cols[4] && cols[5])
+          ? `${cols[3]}, ${cols[4]}, ${cols[5]}` : null,
+        contactChange:          null,
+        enforcementTablesLoadedAt: null,
+      },
+    });
+  }
+
   async function streamCensusCsv() {
     if (signal?.aborted) throw new Error('aborted');
     const url = `${SOCRATA_BASE}/${CC_DS}.csv?${new URLSearchParams({
@@ -2316,34 +2341,27 @@ export async function refreshCensusCache(supabase, { signal } = {}) {
     const res = await socrataFetch(url, {
       mode: 'cron', timeoutMs: 600_000, tag: '[CENSUS-CACHE]', label: 'full CSV stream',
     });
-    const body = await res.text();
-    const lines = body.split('\n');
-    for (const line of lines) {
-      if (!line.trim() || line.startsWith('"dot_number"')) continue;
-      scanned++;
+    // Stream the body chunk-by-chunk to keep memory low (~335 MB on wire,
+    // but only one chunk + partial line buffer in memory at a time).
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let partial = '';
+    while (true) {
+      if (signal?.aborted) throw new Error('aborted');
+      const { done, value } = await reader.read();
+      if (done) break;
+      partial += decoder.decode(value, { stream: true });
+      const lines = partial.split('\n');
+      partial = lines.pop();  // keep incomplete last line
+      for (const line of lines) processCsvLine(line);
       const rss = process.memoryUsage().rss;
       if (rss > peakRss) peakRss = rss;
-      const cols = line.split(',').map(c => c.replace(/^"|"$/g, ''));
-      const dot = cols[0]?.trim();
-      if (!dot || !dotSet.has(dot)) continue;
-      matched++;
-      upsertRows.push({
-        dot_number: dot,
-        pulled_at: new Date().toISOString(),
-        result: {
-          cacheVersion:           5,
-          notReviewed:            false,
-          matches:                [],
-          selfEnforcement:        [],
-          fmcsaRegisteredEmail:   cols[2] || null,
-          fmcsaRegisteredPhone:   cols[1] || null,
-          fmcsaRegisteredAddress: (cols[3] && cols[4] && cols[5])
-            ? `${cols[3]}, ${cols[4]}, ${cols[5]}` : null,
-          contactChange:          null,
-          enforcementTablesLoadedAt: null,
-        },
-      });
+      if (scanned > 0 && scanned % 500000 < lines.length) {
+        console.log(`[CENSUS-CACHE] ${scanned} rows scanned, ${matched} matched, RSS ${Math.round(rss / 1048576)} MB`);
+      }
     }
+    // Process any trailing partial line
+    if (partial.trim()) processCsvLine(partial);
   }
 
   let streamOk = true;
@@ -2363,11 +2381,12 @@ export async function refreshCensusCache(supabase, { signal } = {}) {
   const streamElapsed = ((Date.now() - t0) / 1000).toFixed(1);
   console.log(`[CENSUS-CACHE] Stream: ${scanned} scanned, ${matched} matched in ${streamElapsed}s`);
 
-  // Fallback: per-DOT queries for any DOTs not found in the stream
+  // Fallback: per-DOT queries ONLY when stream failed partway through.
+  // When the stream completed fully, unmatched DOTs simply have no census row.
   const foundDots = new Set(upsertRows.map(r => r.dot_number));
   const missingDots = dots.filter(d => !foundDots.has(d));
 
-  if (missingDots.length > 0 && missingDots.length <= dots.length) {
+  if (!streamOk && missingDots.length > 0) {
     console.log(`[CENSUS-CACHE] Fallback: ${missingDots.length} DOTs not in stream, querying per-DOT`);
     for (let i = 0; i < missingDots.length; i++) {
       if (signal?.aborted) throw new Error('aborted');
@@ -2432,7 +2451,7 @@ export async function refreshCensusCache(supabase, { signal } = {}) {
     updated += batch.length;
   }
 
-  const fallbackCount = missingDots.length;
+  const fallbackCount = !streamOk ? missingDots.length : 0;
   const noRow = dots.length - upsertRows.length;
   const totalElapsed = ((Date.now() - t0) / 1000).toFixed(1);
   const finalRss = process.memoryUsage().rss;
