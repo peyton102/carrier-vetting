@@ -4647,32 +4647,37 @@ export async function runAll() {
 
     const origFetch = globalThis.fetch;
     const fetched = [];
+    const makeCensusRow = (dot) => ({
+      dot_number: dot, legal_name: 'TEST CARRIER',
+      phone: '5551234567', email_address: 'test@example.com',
+      company_officer_1: 'John Doe', company_officer_2: null,
+      phy_street: '123 Main St', phy_city: 'Anytown', phy_state: 'IL',
+      safety_rating: 'S', mcs150_date: '2026-01-01',
+    });
     globalThis.fetch = async (url) => {
       const u = typeof url === 'string' ? url : url.toString();
       fetched.push(u);
-      // Return a mock census row with email
+      // Bulk query — decode URL then parse requested DOTs from IN(...) clause
+      const decoded = decodeURIComponent(u);
+      const inMatch = decoded.match(/IN\(([^)]+)\)/i);
+      const dots = inMatch ? inMatch[1].split(',').map(s => s.trim()) : [];
       return {
         ok: true,
         status: 200,
-        json: async () => [{
-          dot_number: '111111', legal_name: 'TEST CARRIER',
-          phone: '5551234567', email_address: 'test@example.com',
-          company_officer_1: 'John Doe', company_officer_2: null,
-          phy_street: '123 Main St', phy_city: 'Anytown', phy_state: 'IL',
-          safety_rating: 'S', mcs150_date: '2026-01-01',
-        }],
+        json: async () => dots.map(makeCensusRow),
       };
     };
 
     try {
       await refreshCensusCache(mockSupa);
 
-      // Should have collected 3 unique DOTs (111111 appears twice)
-      assert(fetched.length === 3, `expected 3 Socrata fetches (unique DOTs), got ${fetched.length}`);
-      // All 3 DOTs fetched
-      assert(fetched.some(u => u.includes('111111')), 'missing DOT 111111');
-      assert(fetched.some(u => u.includes('222222')), 'missing DOT 222222');
-      assert(fetched.some(u => u.includes('333333')), 'missing DOT 333333');
+      // With bulk queries (500/batch), 3 DOTs → 1 Socrata request
+      assert(fetched.length === 1, `expected 1 bulk Socrata fetch, got ${fetched.length}`);
+      // The single bulk URL should contain all 3 DOTs (URL-encoded)
+      const decoded0 = decodeURIComponent(fetched[0]);
+      assert(decoded0.includes('111111'), 'missing DOT 111111 in bulk query');
+      assert(decoded0.includes('222222'), 'missing DOT 222222 in bulk query');
+      assert(decoded0.includes('333333'), 'missing DOT 333333 in bulk query');
       // All 3 upserted to chameleon_cache with cacheVersion 5
       assert(upserted.length === 3, `expected 3 upserts, got ${upserted.length}`);
       for (const row of upserted) {

@@ -2273,44 +2273,70 @@ export async function refreshCensusCache(supabase) {
   console.log(`[CENSUS-CACHE] ${dots.length} unique DOTs to refresh`);
   if (!dots.length) return;
 
+  // Bulk Socrata queries — 500 DOTs per request to avoid per-DOT overhead.
+  // At 500/req with 3 parallel, 50k DOTs = 100 requests ≈ 1-2 minutes.
+  const BULK_SIZE = 500;
+  const PARALLEL  = 3;
+  const SELECT = 'dot_number,legal_name,phone,email_address,company_officer_1,company_officer_2,phy_street,phy_city,phy_state,safety_rating,mcs150_date';
+
+  /** Fetch a chunk of DOTs from Socrata in one request → Map<dot, row>. */
+  async function fetchChunk(chunk) {
+    const inList = chunk.join(',');
+    const url = `${SOCRATA_BASE}/${CC_DS}.json?${new URLSearchParams({
+      '$where':  `dot_number IN(${inList})`,
+      '$select': SELECT,
+      '$limit':  String(chunk.length),
+    })}`;
+    const res = await socrataFetch(url, { mode: 'cron', timeoutMs: 30_000, tag: '[CENSUS-CACHE]', label: `bulk ${chunk.length} DOTs` });
+    if (!res) return new Map();
+    const rows = await res.json();
+    if (!Array.isArray(rows)) return new Map();
+    const map = new Map();
+    for (const r of rows) if (r.dot_number) map.set(String(r.dot_number), r);
+    return map;
+  }
+
+  // Split into chunks of BULK_SIZE
+  const chunks = [];
+  for (let i = 0; i < dots.length; i += BULK_SIZE) chunks.push(dots.slice(i, i + BULK_SIZE));
+
   let updated = 0, errors = 0;
-  for (let i = 0; i < dots.length; i += 10) {
-    const batch = dots.slice(i, i + 10);
-    const results = await Promise.allSettled(batch.map(async (dot) => {
-      const url = `${SOCRATA_BASE}/${CC_DS}.json?${new URLSearchParams({
-        '$where': `dot_number=${dot}`,
-        '$select': 'dot_number,legal_name,phone,email_address,company_officer_1,company_officer_2,phy_street,phy_city,phy_state,safety_rating,mcs150_date',
-        '$limit': '1',
-      })}`;
-      const res = await socrataFetch(url, { mode: 'cron', timeoutMs: 15_000, tag: '[CENSUS-CACHE]', label: `DOT ${dot}` });
-      if (!res) return null; // socrataFetch returns null with fatal:false — but we use cron mode which throws
-      const rows = await res.json();
-      if (!Array.isArray(rows) || !rows.length) return null;
-      const self = rows[0];
-      const now = new Date().toISOString();
-      await supabase.from('chameleon_cache').upsert({
-        dot_number: dot,
-        pulled_at: now,
-        result: {
-          cacheVersion:           5,
-          notReviewed:            false,
-          matches:                [],
-          selfEnforcement:        [],
-          fmcsaRegisteredEmail:   self.email_address || null,
-          fmcsaRegisteredPhone:   self.phone || null,
-          fmcsaRegisteredAddress: (self.phy_street && self.phy_city && self.phy_state)
-            ? `${self.phy_street}, ${self.phy_city}, ${self.phy_state}` : null,
-          contactChange:          null,
-          enforcementTablesLoadedAt: null,
-        },
-      }, { onConflict: 'dot_number' });
-      return true;
-    }));
-    for (const r of results) {
-      if (r.status === 'fulfilled' && r.value) updated++;
-      else if (r.status === 'rejected') errors++;
+  // Process PARALLEL chunks at a time
+  for (let i = 0; i < chunks.length; i += PARALLEL) {
+    const group = chunks.slice(i, i + PARALLEL);
+    const maps = await Promise.allSettled(group.map(c => fetchChunk(c)));
+
+    for (const m of maps) {
+      if (m.status === 'rejected') { errors++; continue; }
+      const byDot = m.value;
+      // Upsert each returned row into chameleon_cache
+      for (const [dot, self] of byDot) {
+        try {
+          const now = new Date().toISOString();
+          await supabase.from('chameleon_cache').upsert({
+            dot_number: dot,
+            pulled_at: now,
+            result: {
+              cacheVersion:           5,
+              notReviewed:            false,
+              matches:                [],
+              selfEnforcement:        [],
+              fmcsaRegisteredEmail:   self.email_address || null,
+              fmcsaRegisteredPhone:   self.phone || null,
+              fmcsaRegisteredAddress: (self.phy_street && self.phy_city && self.phy_state)
+                ? `${self.phy_street}, ${self.phy_city}, ${self.phy_state}` : null,
+              contactChange:          null,
+              enforcementTablesLoadedAt: null,
+            },
+          }, { onConflict: 'dot_number' });
+          updated++;
+        } catch (e) {
+          console.warn(`[CENSUS-CACHE] upsert failed DOT ${dot}: ${e.message}`);
+          errors++;
+        }
+      }
     }
-    if (i + 10 < dots.length) await new Promise(r => setTimeout(r, 1000));
+    if (i + PARALLEL < chunks.length) await new Promise(r => setTimeout(r, 500));
   }
   console.log(`[CENSUS-CACHE] Done — ${updated} updated, ${errors} errors, ${dots.length - updated - errors} no CC row`);
 }
