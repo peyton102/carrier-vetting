@@ -116,10 +116,33 @@ router.post('/', requireActive, async (req, res, next) => {
     const swNotConnected = swKeys.source === 'none';
 
     // Chameleon is capped at 12s so a runaway Socrata call never blocks /run.
+    // When the cap fires, read chameleon_cache for cached census data (email/phone/
+    // address) so the identity check still works even if live Socrata is 429'd.
     const chameleonCapped = Promise.race([
       chameleonLookup(resolvedDot, tenantSlug),
       new Promise(resolve =>
-        setTimeout(() => resolve({ notReviewed: true, timedOut: true }), CHAMELEON_CAP_MS)
+        setTimeout(async () => {
+          try {
+            const { data: cc } = await getSupabase()
+              .from('chameleon_cache')
+              .select('pulled_at,result')
+              .eq('dot_number', resolvedDot)
+              .maybeSingle();
+            if (cc?.result?.fmcsaRegisteredEmail != null) {
+              resolve({
+                notReviewed: true, timedOut: true,
+                censusCachedAt: cc.pulled_at,
+                fmcsaRegisteredEmail:   cc.result.fmcsaRegisteredEmail,
+                fmcsaRegisteredPhone:   cc.result.fmcsaRegisteredPhone ?? null,
+                fmcsaRegisteredAddress: cc.result.fmcsaRegisteredAddress ?? null,
+              });
+              return;
+            }
+          } catch (e) {
+            console.warn(`[LOOKUP] Chameleon cap: cache read failed: ${e.message}`);
+          }
+          resolve({ notReviewed: true, timedOut: true });
+        }, CHAMELEON_CAP_MS)
       ),
     ]);
 

@@ -419,9 +419,11 @@ async function _chameleonCore(dot, tenantSlug, supabase, cfg) {
   console.log(`[TIMING][CHAM] DOT ${dot}: Supabase cache + DLS read (parallel): ${ms(t)}`);
 
   const cachedVersion = parseInt(cached?.result?.cacheVersion, 10) || 0;
+  const isCensusOnly  = !!(cached?.result?.censusOnly);
   if (cached &&
       (Date.now() - new Date(cached.pulled_at).getTime()) < CACHE_TTL_MS &&
-      cachedVersion >= 3) {
+      cachedVersion >= 3 &&
+      !isCensusOnly) {
     const latestLoad = newestLoad?.last_verified_at;
     if (latestLoad && latestLoad > cached.pulled_at) {
       console.log(`[TIMING][CHAM] DOT ${dot}: cache STALE — enforcement refreshed after cache (${latestLoad} > ${cached.pulled_at})`);

@@ -4760,10 +4760,68 @@ export async function runAll() {
 
       for (const row of upserted) {
         assert(row.result.cacheVersion === 5, `cacheVersion should be 5, got ${row.result.cacheVersion}`);
+        assert(row.result.censusOnly === true, `censusOnly should be true, got ${row.result.censusOnly}`);
       }
     } finally {
       globalThis.fetch = origFetch;
     }
+  }));
+
+  results.push(await t('refreshCensusCache: census-only rows have no matches/selfEnforcement/notReviewed', async () => {
+    const { mockSupa, upserted, mockFetch } = censusMocks({
+      tableData: {
+        monitored_loads:  [{ dot_number: '111111' }],
+        watched_carriers: [],
+        vetting_logs:     [],
+      },
+      csvRows: ['"111111","5551111111","a@test.com","100 First","CityA","IL"'],
+    });
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = mockFetch;
+    try {
+      await refreshCensusCache(mockSupa);
+      assert(upserted.length === 1, `expected 1 upsert, got ${upserted.length}`);
+      const r = upserted[0].result;
+      assert(r.censusOnly === true, `censusOnly should be true, got ${r.censusOnly}`);
+      assert(r.fmcsaRegisteredEmail === 'a@test.com', `email should be a@test.com, got ${r.fmcsaRegisteredEmail}`);
+      assert(r.fmcsaRegisteredPhone === '5551111111', `phone should be 5551111111, got ${r.fmcsaRegisteredPhone}`);
+      assert(r.fmcsaRegisteredAddress === '100 First, CityA, IL', `address wrong, got ${r.fmcsaRegisteredAddress}`);
+      // Must NOT contain chameleon-specific fields
+      assert(r.matches === undefined, `matches should not exist on census-only row, got ${JSON.stringify(r.matches)}`);
+      assert(r.selfEnforcement === undefined, `selfEnforcement should not exist, got ${JSON.stringify(r.selfEnforcement)}`);
+      assert(r.notReviewed === undefined, `notReviewed should not exist, got ${r.notReviewed}`);
+      assert(r.contactChange === undefined, `contactChange should not exist, got ${r.contactChange}`);
+      assert(r.enforcementTablesLoadedAt === undefined, `enforcementTablesLoadedAt should not exist`);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }));
+
+  // mergeResults: when chameleon returns notReviewed:true + censusCachedAt, the cached email is used
+  results.push(await t('mergeResults: chameleon census fallback provides email when live census fails', async () => {
+    const chameleon = {
+      notReviewed: true,
+      timedOut: true,
+      censusCachedAt: '2026-12-16T10:00:00.000Z',
+      fmcsaRegisteredEmail: 'cached@example.com',
+      fmcsaRegisteredPhone: '5551234567',
+      fmcsaRegisteredAddress: '100 Main St, Dallas, TX',
+    };
+    const { autoFilled, serverFields } = mergeResults({
+      fmcsa: { dotNumber: '1234567', carrierName: 'TEST', authorityStatus: 'Active', filledFields: [] },
+      sw: null, insurance: null, chameleon, swNotConnected: true, sms: null,
+    });
+    // Email should be available (from census cache fallback)
+    assert(autoFilled.fmcsaRegisteredEmail?.value === 'cached@example.com',
+      `email should be cached@example.com, got ${autoFilled.fmcsaRegisteredEmail?.value}`);
+    // Chameleon matches should be stale (notReviewed), but email is not
+    assert(autoFilled.fmcsaChameleonNotReviewed?.value === 'true',
+      `chameleonNotReviewed should be true, got ${autoFilled.fmcsaChameleonNotReviewed?.value}`);
+    assert(autoFilled.fmcsaEmailNotReviewed?.value === 'false',
+      `emailNotReviewed should be false (cached email available), got ${autoFilled.fmcsaEmailNotReviewed?.value}`);
+    assert(serverFields.censusCachedAt === '2026-12-16T10:00:00.000Z',
+      `censusCachedAt should be preserved`);
   }));
 
   results.push(await t('refreshCensusCache: errors > 0 throws so withLoadTimeout reports failure', async () => {

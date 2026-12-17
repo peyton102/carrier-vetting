@@ -2319,15 +2319,11 @@ export async function refreshCensusCache(supabase, { signal } = {}) {
       pulled_at: new Date().toISOString(),
       result: {
         cacheVersion:           5,
-        notReviewed:            false,
-        matches:                [],
-        selfEnforcement:        [],
+        censusOnly:             true,
         fmcsaRegisteredEmail:   cols[2] || null,
         fmcsaRegisteredPhone:   cols[1] || null,
         fmcsaRegisteredAddress: (cols[3] && cols[4] && cols[5])
           ? `${cols[3]}, ${cols[4]}, ${cols[5]}` : null,
-        contactChange:          null,
-        enforcementTablesLoadedAt: null,
       },
     });
   }
@@ -2410,15 +2406,11 @@ export async function refreshCensusCache(supabase, { signal } = {}) {
           pulled_at: new Date().toISOString(),
           result: {
             cacheVersion:           5,
-            notReviewed:            false,
-            matches:                [],
-            selfEnforcement:        [],
+            censusOnly:             true,
             fmcsaRegisteredEmail:   self.email_address || null,
             fmcsaRegisteredPhone:   self.phone || null,
             fmcsaRegisteredAddress: (self.phy_street && self.phy_city && self.phy_state)
               ? `${self.phy_street}, ${self.phy_city}, ${self.phy_state}` : null,
-            contactChange:          null,
-            enforcementTablesLoadedAt: null,
           },
         });
       } catch (e) {
