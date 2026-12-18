@@ -430,7 +430,7 @@ export function generateVettingPDF(opts) {
     dataRow(doc, L, W, 'Registered Email (FMCSA)',
       d.fmcsaRegisteredEmail ||
       (d.fmcsaEmailNotReviewed
-        ? (d.fmcsaChameleonTimedOut ? 'Not reviewed (FMCSA slow to respond)' : 'Not reviewed (couldn\'t reach FMCSA)')
+        ? (d.fmcsaEnforcementStale ? 'Not reviewed (enforcement data stale)' : d.fmcsaChameleonTimedOut ? 'Not reviewed (FMCSA slow to respond)' : 'Not reviewed (couldn\'t reach FMCSA)')
         : (d.contactEmail ? 'No email on FMCSA record' : null)));
 
     // Email match check + identity summary.

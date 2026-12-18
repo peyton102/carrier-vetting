@@ -69,6 +69,7 @@ const INITIAL_FORM = {
   fmcsaChameleonMatches:     null,   // null = not reviewed; [] = clean; array of match objects
   fmcsaChameleonNotReviewed: false,
   fmcsaChameleonTimedOut:    false,
+  fmcsaEnforcementStale:    false,
   fmcsaRegisteredEmail:      null,
   fmcsaEmailNotReviewed:     false,
   fmcsaEnforcementLoadedAt:  null,
@@ -420,7 +421,7 @@ export default function CarrierVetting({ settings }) {
     const BOOL_FIELDS = new Set([
       'activeFederalOOS', 'hasBrokerAuthority', 'bipdCancelPending', 'bipdCancelLapsed',
       'pendingInsuranceCancellation', 'fmcsaChameleonNotReviewed',
-      'fmcsaEmailNotReviewed', 'fmcsaChameleonTimedOut', 'drugAlcoholViolation',
+      'fmcsaEmailNotReviewed', 'fmcsaChameleonTimedOut', 'fmcsaEnforcementStale', 'drugAlcoholViolation',
     ]);
     const updates = {};
     for (const [field, entry] of Object.entries(af)) {
@@ -1183,7 +1184,7 @@ export default function CarrierVetting({ settings }) {
       <div style={s.card}>
         <div style={s.cardHead}>FMCSA Identity Linkage</div>
         {form.fmcsaChameleonMatches === null
-          ? <span style={{ fontSize: 12, color: '#6b7280', fontStyle: 'italic' }}>{form.fmcsaChameleonTimedOut ? 'Not reviewed (FMCSA slow to respond)' : 'Not reviewed (no data)'}</span>
+          ? <span style={{ fontSize: 12, color: '#6b7280', fontStyle: 'italic' }}>{form.fmcsaEnforcementStale ? 'Not reviewed (enforcement data stale)' : form.fmcsaChameleonTimedOut ? 'Not reviewed (FMCSA slow to respond)' : 'Not reviewed (no data)'}</span>
           : form.fmcsaChameleonMatches.length === 0
             ? <span style={{ fontSize: 12, color: '#111827' }}>No linked carriers found</span>
             : <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

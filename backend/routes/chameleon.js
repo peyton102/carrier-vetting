@@ -227,23 +227,32 @@ async function getEnforcementTableStatus(supabase) {
   const now        = Date.now();
 
   const tStatus = Date.now();
-  const [oos, motus, rev, revNotice] = await Promise.all([
-    supabase.from('daily_load_status').select('last_verified_at').eq('table_name', 'oos_orders').maybeSingle(),
-    supabase.from('daily_load_status').select('last_verified_at').eq('table_name', 'motus_suspensions').maybeSingle(),
-    supabase.from('daily_load_status').select('last_verified_at').eq('table_name', 'safer_revocations').maybeSingle(),
-    supabase.from('daily_load_status').select('last_verified_at').eq('table_name', 'safer_revocation_notices').maybeSingle(),
-  ]);
+  const TABLE_NAMES = ['oos_orders', 'motus_suspensions', 'safer_revocations', 'safer_revocation_notices'];
+  const results = await Promise.all(
+    TABLE_NAMES.map(tn => supabase.from('daily_load_status').select('last_verified_at').eq('table_name', tn).maybeSingle()),
+  );
   console.log(`[TIMING][CHAM] Supabase enforcement table status (4 parallel): ${ms(tStatus)}`);
 
-  const timestamps = [
-    oos.data?.last_verified_at,
-    motus.data?.last_verified_at,
-    rev.data?.last_verified_at,
-    revNotice.data?.last_verified_at,
-  ];
+  const stale = [];
+  const timestamps = [];
+  for (let i = 0; i < TABLE_NAMES.length; i++) {
+    const ts = results[i].data?.last_verified_at;
+    const err = results[i].error;
+    if (err) {
+      stale.push(`${TABLE_NAMES[i]}: query error — ${err.message}`);
+    } else if (!ts) {
+      stale.push(`${TABLE_NAMES[i]}: no row in daily_load_status`);
+    } else if (now - new Date(ts).getTime() > MAX_AGE_MS) {
+      const ageH = ((now - new Date(ts).getTime()) / 3_600_000).toFixed(1);
+      stale.push(`${TABLE_NAMES[i]}: ${ageH}h old (${ts})`);
+    } else {
+      timestamps.push(ts);
+    }
+  }
 
-  for (const ts of timestamps) {
-    if (!ts || now - new Date(ts).getTime() > MAX_AGE_MS) return { ok: false, loadedAt: null };
+  if (stale.length > 0) {
+    console.warn(`[CHAMELEON] Enforcement table status FAIL:\n  ${stale.join('\n  ')}`);
+    return { ok: false, loadedAt: null, staleDetail: stale };
   }
 
   return { ok: true, loadedAt: [...timestamps].sort()[0] };  // oldest = weakest link
@@ -442,16 +451,17 @@ async function _chameleonCore(dot, tenantSlug, supabase, cfg) {
     console.warn('[CHAMELEON] Enforcement tables empty or stale — notReviewed for DOT', dot);
     // Still return cached census email when available so the identity check works.
     const ce = cached?.result?.fmcsaRegisteredEmail;
+    const base = { notReviewed: true, enforcementStale: true };
     if (ce != null) {
       return {
-        notReviewed: true,
+        ...base,
         censusCachedAt: cached.pulled_at,
         fmcsaRegisteredEmail:   ce,
         fmcsaRegisteredPhone:   cached.result.fmcsaRegisteredPhone ?? null,
         fmcsaRegisteredAddress: cached.result.fmcsaRegisteredAddress ?? null,
       };
     }
-    return { notReviewed: true };
+    return base;
   }
   const enforcementTablesLoadedAt = tableStatus.loadedAt;
 
