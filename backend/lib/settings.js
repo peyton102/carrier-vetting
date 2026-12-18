@@ -54,6 +54,9 @@ export function rowToCfg(row) {
     mcs150ChangeAction:                     row.mcs150_change_action,
     // Authority reinstatement
     reinstatementAction:                    row.reinstatement_action,
+    // Contract-only / broker authority actions
+    contractOnlyAction:                     row.contract_only_action,
+    brokerAuthorityAction:                  row.broker_authority_action,
   };
 }
 

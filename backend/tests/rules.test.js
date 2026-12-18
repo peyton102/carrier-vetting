@@ -346,13 +346,46 @@ export async function runAll() {
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));
 
-  // 11. Broker authority → HOLD
-  results.push(await t('carrier holds broker authority → HOLD', async () => {
+  // 11. Broker authority → REJECT (default)
+  results.push(await t('carrier holds broker authority → REJECT (default)', async () => {
     const d = { ...CLEAN, hasBrokerAuthority: true };
     const r = runVettingRules(d, CFG);
-    assert(r.verdict === 'HOLD', `want HOLD, got ${r.verdict}`);
-    assert(r.reasons.some(s => s.includes('broker authority')),
+    assert(r.verdict === 'REJECT', `want REJECT, got ${r.verdict}`);
+    assert(r.reasons.some(s => /broker authority/i.test(s)),
       `broker-authority reason not found: ${r.reasons.join('; ')}`);
+    const pdfErr = await checkPdf(d, r);
+    assert(!pdfErr, `PDF: ${pdfErr}`);
+  }));
+
+  // 11b. Broker authority → HOLD when configured
+  results.push(await t('carrier holds broker authority → HOLD when configured', async () => {
+    const d = { ...CLEAN, hasBrokerAuthority: true };
+    const r = runVettingRules(d, { ...CFG, brokerAuthorityAction: 'hold' });
+    assert(r.verdict === 'HOLD', `want HOLD, got ${r.verdict}`);
+    assert(r.reasons.some(s => /broker authority/i.test(s)),
+      `broker-authority reason not found: ${r.reasons.join('; ')}`);
+    const pdfErr = await checkPdf(d, r);
+    assert(!pdfErr, `PDF: ${pdfErr}`);
+  }));
+
+  // 11c. Contract-only authority → REJECT (default)
+  results.push(await t('contract-only authority → REJECT (default)', async () => {
+    const d = { ...CLEAN, authorityStatus: 'Active-Contract' };
+    const r = runVettingRules(d, CFG);
+    assert(r.verdict === 'REJECT', `want REJECT, got ${r.verdict}`);
+    assert(r.reasons.some(s => /contract authority only/i.test(s)),
+      `contract-only reason not found: ${r.reasons.join('; ')}`);
+    const pdfErr = await checkPdf(d, r);
+    assert(!pdfErr, `PDF: ${pdfErr}`);
+  }));
+
+  // 11d. Contract-only authority → HOLD when configured
+  results.push(await t('contract-only authority → HOLD when configured', async () => {
+    const d = { ...CLEAN, authorityStatus: 'Active-Contract' };
+    const r = runVettingRules(d, { ...CFG, contractOnlyAction: 'hold' });
+    assert(r.verdict === 'HOLD', `want HOLD, got ${r.verdict}`);
+    assert(r.reasons.some(s => /contract authority only/i.test(s)),
+      `contract-only reason not found: ${r.reasons.join('; ')}`);
     const pdfErr = await checkPdf(d, r);
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));
@@ -2020,6 +2053,7 @@ export async function runAll() {
   const FMCSA_CARRIER = {
     legalName: 'TEST CARRIER', dotNumber: '1835635',
     commonAuthorityStatus: 'A', contractAuthorityStatus: 'NONE', allowedToOperate: 'Y',
+    brokerAuthorityStatus: 'N',
     bipdInsuranceOnFile: 1000, bipdRequiredAmount: 750, bipdInsuranceRequired: 'Y',
   };
 
@@ -2046,7 +2080,7 @@ export async function runAll() {
   // PR-2. Insurer changed → alert fires
   results.push(await t('POST-REFRESH: insurer change creates alert', async () => {
     const row = { id: 'w2', tenant_id: 'test-brokerage', dot_number: '1835635', carrier_name: 'Test',
-      last_insurer: 'Old Insurance Co', last_authority_status: 'A/NONE/Y', last_fmcsa_liability: 1000000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
+      last_insurer: 'Old Insurance Co', last_authority_status: 'A/NONE/Y/N', last_fmcsa_liability: 1000000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
     const { supa, updates, inserts, restoreFetch } = makePostRefreshMocks({
       watchedRows: [row], fmcsaSnap: FMCSA_CARRIER, insurerName: 'New Insurance Co',
     });
@@ -2063,7 +2097,7 @@ export async function runAll() {
   // PR-3. Policy disappears (was insured, now NONE ON FILE, QCMobile also $0) → alert fires
   results.push(await t('POST-REFRESH: policy disappears (NONE ON FILE + QCMobile $0) creates alert', async () => {
     const row = { id: 'w3', tenant_id: 'test-brokerage', dot_number: '1835635', carrier_name: 'Test',
-      last_insurer: 'Great West Casualty', last_authority_status: 'A/NONE/Y', last_fmcsa_liability: 1000000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
+      last_insurer: 'Great West Casualty', last_authority_status: 'A/NONE/Y/N', last_fmcsa_liability: 1000000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
     // QCMobile also shows $0 — both sources agree, no coverage
     const { supa, updates, inserts, restoreFetch } = makePostRefreshMocks({
       watchedRows: [row], fmcsaSnap: { ...FMCSA_CARRIER, bipdInsuranceOnFile: 0 }, insurerName: null,
@@ -2083,7 +2117,7 @@ export async function runAll() {
   // PR-4. Socrata timeout → skip insurer, don't overwrite stored value, don't alert
   results.push(await t('POST-REFRESH: Socrata timeout skips insurer without overwriting', async () => {
     const row = { id: 'w4', tenant_id: 'test-brokerage', dot_number: '1835635', carrier_name: 'Test',
-      last_insurer: 'Existing Insurer', last_authority_status: 'A/NONE/Y', last_fmcsa_liability: 1000000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
+      last_insurer: 'Existing Insurer', last_authority_status: 'A/NONE/Y/N', last_fmcsa_liability: 1000000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
     const { supa, updates, inserts, restoreFetch } = makePostRefreshMocks({
       watchedRows: [row], fmcsaSnap: FMCSA_CARRIER, insurerName: undefined,  // timeout
     });
@@ -2122,7 +2156,7 @@ export async function runAll() {
   // PR-6. No Socrata rows + SW tenant → SW insurer fallback, name stored without source label
   results.push(await t('POST-REFRESH: noSocrataRows + SW tenant → SW insurer fallback, insurer change alert', async () => {
     const row = { id: 'w6', tenant_id: 'test-brokerage', dot_number: '1887601', carrier_name: 'Old Policy Carrier',
-      last_insurer: 'Great West Casualty', last_authority_status: 'A/NONE/Y', last_fmcsa_liability: 750000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
+      last_insurer: 'Great West Casualty', last_authority_status: 'A/NONE/Y/N', last_fmcsa_liability: 750000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
     // Socrata returns 0 filings, QCMobile shows $750K, SW has insurer name
     const { supa, updates, inserts, restoreFetch } = makePostRefreshMocks({
       watchedRows: [row], fmcsaSnap: { ...FMCSA_CARRIER, bipdInsuranceOnFile: 750 },
@@ -2169,7 +2203,7 @@ export async function runAll() {
   // PR-8. No Socrata rows + no SW → insurer skipped, liability still tracked
   results.push(await t('POST-REFRESH: noSocrataRows + no SW → insurer skipped, liability tracked', async () => {
     const row = { id: 'w8', tenant_id: 'test-brokerage', dot_number: '1887601', carrier_name: 'Old Policy Carrier',
-      last_insurer: 'Previous Insurer', last_authority_status: 'A/NONE/Y', last_fmcsa_liability: 750000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
+      last_insurer: 'Previous Insurer', last_authority_status: 'A/NONE/Y/N', last_fmcsa_liability: 750000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
     // No SW keys → swBipdInsurer not set (defaults to null)
     const { supa, updates, inserts, restoreFetch } = makePostRefreshMocks({
       watchedRows: [row], fmcsaSnap: { ...FMCSA_CARRIER, bipdInsuranceOnFile: 750 },
@@ -2228,7 +2262,7 @@ export async function runAll() {
   // PR-9. Same insurer, different format → no alert
   results.push(await t('POST-REFRESH: same insurer different format → no alert', async () => {
     const row = { id: 'w9', tenant_id: 'test-brokerage', dot_number: '1835635', carrier_name: 'Test',
-      last_insurer: 'CANAL INSURANCE CO.', last_authority_status: 'A/NONE/Y', last_fmcsa_liability: 1000000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
+      last_insurer: 'CANAL INSURANCE CO.', last_authority_status: 'A/NONE/Y/N', last_fmcsa_liability: 1000000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
     const { supa, updates, inserts, restoreFetch } = makePostRefreshMocks({
       watchedRows: [row], fmcsaSnap: FMCSA_CARRIER, insurerName: 'Canal Insurance Company',
     });
@@ -2246,7 +2280,7 @@ export async function runAll() {
   // PR-10. Actually different insurer → alert fires
   results.push(await t('POST-REFRESH: genuinely different insurer → alert fires', async () => {
     const row = { id: 'w10', tenant_id: 'test-brokerage', dot_number: '1835635', carrier_name: 'Test',
-      last_insurer: 'Canal Insurance Co.', last_authority_status: 'A/NONE/Y', last_fmcsa_liability: 1000000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
+      last_insurer: 'Canal Insurance Co.', last_authority_status: 'A/NONE/Y/N', last_fmcsa_liability: 1000000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
     const { supa, updates, inserts, restoreFetch } = makePostRefreshMocks({
       watchedRows: [row], fmcsaSnap: FMCSA_CARRIER, insurerName: 'Great West Casualty Company',
     });
@@ -2260,7 +2294,7 @@ export async function runAll() {
   // PR-11. last_insurer null (previously skipped) → SW now returns name → save silently, no alert
   results.push(await t('POST-REFRESH: null last_insurer → new name saved silently, no alert', async () => {
     const row = { id: 'w11', tenant_id: 'test-brokerage', dot_number: '1887601', carrier_name: 'Old Policy Carrier',
-      last_insurer: null, last_authority_status: 'A/NONE/Y', last_fmcsa_liability: 750000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
+      last_insurer: null, last_authority_status: 'A/NONE/Y/N', last_fmcsa_liability: 750000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
     const { supa, updates, inserts, restoreFetch } = makePostRefreshMocks({
       watchedRows: [row], fmcsaSnap: { ...FMCSA_CARRIER, bipdInsuranceOnFile: 750 },
       insurerName: null, swBipdInsurer: 'CANAL INSURANCE CO.',
@@ -2279,7 +2313,7 @@ export async function runAll() {
   // PR-12. Legacy stored "(SW)" label in last_insurer vs Socrata name → no alert
   results.push(await t('POST-REFRESH: stored "CANAL INSURANCE CO. (SW)" vs Socrata "Canal Insurance Company" → no alert', async () => {
     const row = { id: 'w12', tenant_id: 'test-brokerage', dot_number: '1835635', carrier_name: 'Test',
-      last_insurer: 'CANAL INSURANCE CO. (SW)', last_authority_status: 'A/NONE/Y', last_fmcsa_liability: 1000000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
+      last_insurer: 'CANAL INSURANCE CO. (SW)', last_authority_status: 'A/NONE/Y/N', last_fmcsa_liability: 1000000, baseline_saved_at: '2026-11-01T00:00:00Z', is_active: true };
     const { supa, updates, inserts, restoreFetch } = makePostRefreshMocks({
       watchedRows: [row], fmcsaSnap: FMCSA_CARRIER, insurerName: 'Canal Insurance Company',
     });
@@ -2947,6 +2981,20 @@ export async function runAll() {
     const { autoFilled } = mergeResults({ fmcsa, sw, insurance: null, chameleon: null, swNotConnected: false });
     assert(autoFilled.authorityStatus?.value === 'Inactive',
       `authorityStatus must be 'Inactive' from SW, got '${autoFilled.authorityStatus?.value}'`);
+  }));
+
+  // NF8c2. Authority precedence: FMCSA "Active-Contract" must NOT be overridden by SW "Active-Common"
+  results.push(await t('mergeResults: FMCSA Active-Contract preserved when SW says Active-Common', () => {
+    const fmcsa = {
+      filledFields: ['carrierName', 'authorityStatus', 'activeFederalOOS', 'hasBrokerAuthority'],
+      carrierName: 'Contract Only Carrier', authorityStatus: 'Active-Contract',
+      activeFederalOOS: false, hasBrokerAuthority: false,
+      saferData: null, saferSnapshotDate: null,
+    };
+    const sw = { ok: true, filledFields: ['authorityStatus'], authorityStatus: 'Active-Common' };
+    const { autoFilled } = mergeResults({ fmcsa, sw, insurance: null, chameleon: null, swNotConnected: false });
+    assert(autoFilled.authorityStatus?.value === 'Active-Contract',
+      `authorityStatus must stay 'Active-Contract', got '${autoFilled.authorityStatus?.value}'`);
   }));
 
   // NF8d. Suspension notice → HOLD reason, not just a note

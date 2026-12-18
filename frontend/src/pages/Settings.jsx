@@ -229,6 +229,39 @@ export default function Settings({ settings, onSave }) {
           </div>
         </div>
 
+        {/* ── Authority Type Rules ── */}
+        <div style={s.card}>
+          <div style={s.cardHead}>Authority Type Rules</div>
+          <p style={{ fontSize: 12, color: '#475569', marginTop: 0, marginBottom: 16 }}>
+            Contract-only carriers (no active common authority) and carriers holding broker authority
+            (double-brokering risk) are flagged separately from general authority checks.
+          </p>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px 20px' }}>
+            <div>
+              <label style={s.label}>Contract-Only Authority</label>
+              <select
+                value={form.contractOnlyAction ?? 'reject'}
+                onChange={e => set('contractOnlyAction', e.target.value)}
+                style={s.select}
+              >
+                <option value="reject">Reject (automatic disqualification)</option>
+                <option value="hold">Hold for manager review</option>
+              </select>
+            </div>
+            <div>
+              <label style={s.label}>Broker Authority (double-brokering risk)</label>
+              <select
+                value={form.brokerAuthorityAction ?? 'reject'}
+                onChange={e => set('brokerAuthorityAction', e.target.value)}
+                style={s.select}
+              >
+                <option value="reject">Reject (automatic disqualification)</option>
+                <option value="hold">Hold for manager review</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
         {/* ── OOS Rate ── */}
         <div style={s.card}>
           <div style={s.cardHead}>Out-of-Service Rates</div>

@@ -182,7 +182,7 @@ async function fetchFMCSASnapshot(dot, webKey) {
     nationalAvgTruckOos:  c.vehicleOosRateNationalAverage != null ? String(c.vehicleOosRateNationalAverage) : '',
     nationalAvgDriverOos: c.driverOosRateNationalAverage  != null ? String(c.driverOosRateNationalAverage)  : '',
     activeFederalOOS:     !!c.outOfServiceDate,
-    hasBrokerAuthority:   (c.brokerAuthorityStatus || '').toUpperCase() === 'A',
+    hasBrokerAuthority:   ['A', 'R'].includes((c.brokerAuthorityStatus || '').toUpperCase()),
     fmcsaPhone:           c.telephone || c.mcsPhone || c.phone || '',
     // FMCSA QCMobile insurance — amounts in $thousands → dollars
     fmcsaLiabilityOnFile:    c.bipdInsuranceOnFile  != null ? parseFloat(c.bipdInsuranceOnFile) * 1000  : null,
@@ -191,6 +191,7 @@ async function fetchFMCSASnapshot(dot, webKey) {
     // Authority detail fields for monitoring alerts
     commonAuthorityStatus:   (c.commonAuthorityStatus   || '').toUpperCase(),
     contractAuthorityStatus: (c.contractAuthorityStatus || '').toUpperCase(),
+    brokerAuthorityStatus:   (c.brokerAuthorityStatus   || '').toUpperCase(),
     allowedToOperate:        (c.allowedToOperate        || '').toUpperCase(),
   };
 }
@@ -1347,7 +1348,7 @@ export async function runPostRefreshChecks(supabase, { signal } = {}) {
     const issues = [];
 
     // Build current state from FMCSA QCMobile
-    const curAuthority = `${snap.commonAuthorityStatus || '?'}/${snap.contractAuthorityStatus || '?'}/${snap.allowedToOperate || '?'}`;
+    const curAuthority = `${snap.commonAuthorityStatus || '?'}/${snap.contractAuthorityStatus || '?'}/${snap.allowedToOperate || '?'}/${snap.brokerAuthorityStatus || '?'}`;
     const curLiability = snap.fmcsaLiabilityOnFile ?? null;
 
     if (!isBaseline) {
@@ -1366,9 +1367,20 @@ export async function runPostRefreshChecks(supabase, { signal } = {}) {
         issues.push(`Insurer changed from "${item.last_insurer}" to "${curInsurerName}"`);
       }
 
-      // Authority changed (common, contract, allowed-to-operate)
+      // Authority changed (common, contract, allowed-to-operate, broker)
       if (item.last_authority_status && item.last_authority_status !== curAuthority) {
         issues.push(`Authority status changed from ${item.last_authority_status} to ${curAuthority}`);
+        // Specific alerts for high-risk authority changes
+        const prevParts = (item.last_authority_status || '').split('/');
+        const curParts  = curAuthority.split('/');
+        const [prevCommon, , , prevBroker] = prevParts;
+        const [curCommon,  , , curBroker]  = curParts;
+        if (prevCommon === 'A' && curCommon !== 'A') {
+          issues.push('Carrier lost active common authority — contract-only carriers not accepted');
+        }
+        if (!['A', 'R'].includes(prevBroker) && ['A', 'R'].includes(curBroker)) {
+          issues.push('Carrier gained broker authority (double-brokering risk) — carriers with broker authority not accepted');
+        }
       }
     }
 

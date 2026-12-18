@@ -41,8 +41,8 @@
   },
   "2123265": {
     "name": "BROTHERS TRANSPORT LLC",
-    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"], "pdfNotContains": ["SaferWatch"] },
-    "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"] }
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["contract authority only"], "pdfNotContains": ["SaferWatch"] },
+    "sw":    { "verdict": "REJECT", "keyReasons": ["contract authority only"] }
   },
   "2405573": {
     "name": "AFC TRANSPORT INC",
@@ -130,5 +130,10 @@
     "name": "TERRY G KILBY",
     "no-sw": { "verdict": "HOLD", "keyReasons": ["vehicle inspection", "minimum"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "REJECT", "keyReasons": ["Unsafe Driving BASIC 63%"] }
+  },
+  "2826343": {
+    "name": "SCHNEIDER NATIONAL CARRIERS LTD",
+    "no-sw": { "verdict": "REJECT", "keyReasons": ["broker authority"], "pdfNotContains": ["SaferWatch"] },
+    "sw":    { "verdict": "REJECT", "keyReasons": ["broker authority"] }
   }
 }

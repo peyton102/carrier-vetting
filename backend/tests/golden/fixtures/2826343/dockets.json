@@ -1,0 +1,16 @@
+{
+  "content": [
+    {
+      "docketNumber": 944451,
+      "docketNumberId": 784460,
+      "dotNumber": 2826343,
+      "prefix": "MC"
+    }
+  ],
+  "retrievalDate": "2026-12-18T17:56:12.734+0000",
+  "_links": {
+    "self": {
+      "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/2826343/mc-numbers"
+    }
+  }
+}

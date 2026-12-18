@@ -1,0 +1,26 @@
+{
+  "content": [
+    {
+      "carrierAuthority": {
+        "applicantID": 864408,
+        "authority": "N",
+        "authorizedForBroker": "Y",
+        "authorizedForHouseholdGoods": "N",
+        "authorizedForPassenger": "N",
+        "authorizedForProperty": "Y",
+        "brokerAuthorityStatus": "A",
+        "commonAuthorityStatus": "A",
+        "contractAuthorityStatus": "A",
+        "docketNumber": 944451,
+        "dotNumber": 2826343,
+        "prefix": "MC"
+      },
+      "_links": {
+        "self": {
+          "href": "https://mobile.fmcsa.dot.gov/qc/services/carriers/2826343/authority/864408"
+        }
+      }
+    }
+  ],
+  "retrievalDate": "2026-12-18T17:22:52.803+0000"
+}

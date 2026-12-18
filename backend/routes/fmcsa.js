@@ -162,7 +162,7 @@ function buildPayload(c, dot, docketJson, authorityGrantDate, saferData = {}, so
     nationalAvgDriverOos: natDriverOos,
     nationalAvgOosAsOf:   saferOos?.asOf || '',
     fmcsaPhone:           saferPhone,   // parsed from SAFER HTML — QCMobile JSON has no phone field
-    hasBrokerAuthority:   (c.brokerAuthorityStatus || '').toUpperCase() === 'A',
+    hasBrokerAuthority:   ['A', 'R'].includes((c.brokerAuthorityStatus || '').toUpperCase()),
     saferSnapshotDate:    saferSnapshotDate || '',
     // FMCSA QCMobile insurance — live from carrier record
     fmcsaLiabilityOnFile:    bipdOnFile,         // dollars (null if unknown)

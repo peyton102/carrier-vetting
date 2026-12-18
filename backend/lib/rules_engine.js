@@ -77,6 +77,14 @@ export const DEFAULT_SETTINGS = {
   // Involuntary suspension → reinstatement within 90 days.
   // 'hold' = YELLOW (manager override), 'note' = informational only.
   reinstatementAction: 'hold',
+  // ── Contract-only authority ────────────────────────────────────────────
+  // Carrier has contract authority but no active common authority.
+  // 'reject' = RED (no override), 'hold' = YELLOW (manager review)
+  contractOnlyAction: 'reject',
+  // ── Broker authority (double-brokering risk) ───────────────────────────
+  // Carrier also holds active or pending FMCSA broker authority.
+  // 'reject' = RED (no override), 'hold' = YELLOW (manager review)
+  brokerAuthorityAction: 'reject',
 };
 
 // Format an ISO date (YYYY-MM-DD) as MM/DD/YYYY for display in reason strings.
@@ -606,9 +614,24 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
     yellow.push('Cannot verify identity: no phone number found on FMCSA record for this DOT — confirm carrier identity manually before booking');
   }
 
-  // Carrier also holds broker authority
+  // Contract-only authority — no active common authority
+  if (status === 'active-contract') {
+    const msg = 'Carrier has contract authority only, no active common authority. Common authority required.';
+    if (cfg.contractOnlyAction === 'reject') {
+      red.push(msg);
+    } else {
+      yellow.push(msg);
+    }
+  }
+
+  // Carrier also holds broker authority (active or pending)
   if (d.hasBrokerAuthority) {
-    yellow.push('Carrier also holds active FMCSA broker authority — verify identity and double-broker risk before booking');
+    const msg = 'Carrier also holds broker authority (double-brokering risk). Carriers with broker authority not accepted.';
+    if (cfg.brokerAuthorityAction === 'reject') {
+      red.push(msg);
+    } else {
+      yellow.push(msg);
+    }
   }
 
   // Contact phone mismatch against FMCSA record

@@ -232,6 +232,8 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
         const swVal = String(sw[field] ?? '').toLowerCase();
         const isSwActive = swVal.startsWith('active');
         if (isExistingBad && isSwActive) continue;  // keep stricter FMCSA value
+        // Active-Contract (contract-only) is stricter than Active-Common — keep contract-only
+        if (existing === 'active-contract' && swVal === 'active-common') continue;
       }
       // Safety rating: worse rating from ANY source must win.
       // SW 'None/Unrated' must never overwrite FMCSA's 'Conditional' or 'Unsatisfactory'.
