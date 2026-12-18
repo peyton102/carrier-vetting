@@ -4855,5 +4855,65 @@ export async function runAll() {
     }
   }));
 
+  // Census-only refresh must never overwrite existing chameleon matches/selfEnforcement
+  // (the upsert replaces the full result column, but the new result is censusOnly:true
+  //  so the cache-HIT path skips it → next vetting does a fresh full lookup)
+  results.push(await t('refreshCensusCache: census-only upsert never contains matches/selfEnforcement/notReviewed', async () => {
+    // Simulate a DOT that was previously vetted (has full chameleon result) and is
+    // now refreshed by CENSUS-CACHE. The upserted row must only contain census fields.
+    const { mockSupa, upserted, mockFetch } = censusMocks({
+      tableData: {
+        monitored_loads:  [{ dot_number: '555555' }],
+        watched_carriers: [],
+        vetting_logs:     [],
+      },
+      csvRows: ['"555555","5551234567","test@example.com","100 Main St","Dallas","TX"'],
+    });
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = mockFetch;
+    try {
+      await refreshCensusCache(mockSupa);
+      assert(upserted.length === 1, `expected 1 upsert, got ${upserted.length}`);
+      const r = upserted[0].result;
+      // Census fields present
+      assert(r.censusOnly === true, `censusOnly should be true`);
+      assert(r.fmcsaRegisteredEmail === 'test@example.com', `email wrong`);
+      // Chameleon-specific fields must be absent
+      const forbidden = ['matches', 'selfEnforcement', 'notReviewed', 'contactChange', 'enforcementTablesLoadedAt'];
+      for (const f of forbidden) {
+        assert(r[f] === undefined, `census-only row must not contain '${f}', got ${JSON.stringify(r[f])}`);
+      }
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }));
+
+  // When live census fails, mergeResults must use the cached email from censusCachedAt
+  // (this is the output shape produced by chameleon.js enforcement-stale + cached email path)
+  results.push(await t('mergeResults: enforcement-stale chameleon with cached email → email available, not-reviewed false', async () => {
+    // Simulates chameleon.js returning notReviewed:true (enforcement stale)
+    // but with censusCachedAt + fmcsaRegisteredEmail (from cache)
+    const chameleon = {
+      notReviewed: true,
+      censusCachedAt: '2026-12-17T04:00:00.000Z',
+      fmcsaRegisteredEmail: 'dispatch@blueParrot.com',
+      fmcsaRegisteredPhone: '2816104442',
+      fmcsaRegisteredAddress: '20090 FRANZ RD, KATY, TX',
+    };
+    const { autoFilled } = mergeResults({
+      fmcsa: { dotNumber: '1887601', carrierName: 'BLUE PARROT', authorityStatus: 'Active', filledFields: ['dotNumber', 'carrierName', 'authorityStatus'] },
+      sw: null, insurance: null, chameleon, swNotConnected: true, sms: null,
+    });
+    // Email must be set (from cache fallback)
+    assert(autoFilled.fmcsaRegisteredEmail?.value === 'dispatch@blueParrot.com',
+      `email should be dispatch@blueParrot.com, got ${autoFilled.fmcsaRegisteredEmail?.value}`);
+    // Chameleon matches are not reviewed, but email IS reviewed
+    assert(autoFilled.fmcsaChameleonNotReviewed?.value === 'true',
+      `chameleonNotReviewed should be true`);
+    assert(autoFilled.fmcsaEmailNotReviewed?.value === 'false',
+      `emailNotReviewed should be false (cached email available), got ${autoFilled.fmcsaEmailNotReviewed?.value}`);
+  }));
+
   return results;
 }

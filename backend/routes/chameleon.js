@@ -440,6 +440,17 @@ async function _chameleonCore(dot, tenantSlug, supabase, cfg) {
   const tableStatus = await getEnforcementTableStatus(supabase);
   if (!tableStatus.ok) {
     console.warn('[CHAMELEON] Enforcement tables empty or stale — notReviewed for DOT', dot);
+    // Still return cached census email when available so the identity check works.
+    const ce = cached?.result?.fmcsaRegisteredEmail;
+    if (ce != null) {
+      return {
+        notReviewed: true,
+        censusCachedAt: cached.pulled_at,
+        fmcsaRegisteredEmail:   ce,
+        fmcsaRegisteredPhone:   cached.result.fmcsaRegisteredPhone ?? null,
+        fmcsaRegisteredAddress: cached.result.fmcsaRegisteredAddress ?? null,
+      };
+    }
     return { notReviewed: true };
   }
   const enforcementTablesLoadedAt = tableStatus.loadedAt;
