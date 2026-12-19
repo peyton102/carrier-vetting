@@ -57,6 +57,8 @@ export function rowToCfg(row) {
     // Contract-only / broker authority actions
     contractOnlyAction:                     row.contract_only_action,
     brokerAuthorityAction:                  row.broker_authority_action,
+    // Timezone
+    timezone:                               row.timezone,
   };
 }
 

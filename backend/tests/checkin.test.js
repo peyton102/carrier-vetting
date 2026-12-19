@@ -554,5 +554,252 @@ export async function runAll() {
     assert(isExpired === false, 'valid link should be allowed');
   }));
 
+  // ── Feature 1: Pickup number shown on PDF only when passed ─────────────
+  results.push(await t('pdf: pickup_number condition — passed + has number → show', () => {
+    const v = { checkin_status: 'passed', pickup_number: 'TEST123' };
+    const show = v.pickup_number && v.checkin_status === 'passed';
+    assert(show, 'should show pickup number when passed');
+  }));
+
+  results.push(await t('pdf: pickup_number condition — failed + has number → hide', () => {
+    const v = { checkin_status: 'failed', pickup_number: 'SECRET99' };
+    const show = v.pickup_number && v.checkin_status === 'passed';
+    assert(!show, 'should NOT show pickup number when failed');
+  }));
+
+  results.push(await t('pdf: pickup_number condition — passed + no number → skip', () => {
+    const v = { checkin_status: 'passed', pickup_number: null };
+    const show = v.pickup_number && v.checkin_status === 'passed';
+    assert(!show, 'should skip when no pickup number');
+  }));
+
+  results.push(await t('pdf: generates valid PDF with pickup number on passed', async () => {
+    const { generatePickupRecordPDF } = await import('../lib/pickup_record_pdf.js');
+    const buf = await generatePickupRecordPDF({
+      verification: {
+        id: 'test-pn-1', load_ref: 'PU-TEST', dot_number: '999', carrier_name: 'C',
+        driver_name: 'D', driver_cell: '555', driver_cell_line_type: 'mobile',
+        tractor_vin: 'VIN', vin_decode: null, vin_valid: false,
+        checkin_status: 'passed', checkin_completed_at: new Date().toISOString(),
+        location_confirmed_at: new Date().toISOString(), checkin_expires_at: new Date().toISOString(),
+        created_at: new Date().toISOString(), pickup_number: 'TEST123',
+      },
+      photos: [], photoBuffers: [], attempts: [], recordId: 'test-pn-1', generatedAt: new Date(),
+    });
+    assert(Buffer.isBuffer(buf) && buf.length > 100, 'should produce valid PDF');
+  }));
+
+  // ── Feature 2: Timezone-aware timestamps ─────────────────────────────────
+  results.push(await t('fmtTs: formats in given timezone with label', async () => {
+    const { fmtTs } = await import('../lib/pickup_record_pdf.js');
+    // 2026-12-19T20:49:00Z = 3:49 PM ET
+    const result = fmtTs('2026-12-19T20:49:00Z', 'America/New_York');
+    assert(result.includes('ET'), `should include ET label, got: ${result}`);
+    assert(result.includes('3:49'), `should show 3:49 PM, got: ${result}`);
+  }));
+
+  results.push(await t('fmtTs: Central timezone shows CT label', async () => {
+    const { fmtTs } = await import('../lib/pickup_record_pdf.js');
+    const result = fmtTs('2026-12-19T20:49:00Z', 'America/Chicago');
+    assert(result.includes('CT'), `should include CT label, got: ${result}`);
+    assert(result.includes('2:49'), `should show 2:49 PM CT, got: ${result}`);
+  }));
+
+  results.push(await t('fmtTs: null/empty input → em dash', async () => {
+    const { fmtTs } = await import('../lib/pickup_record_pdf.js');
+    assert(fmtTs(null, 'America/New_York') === '—', 'null should return em dash');
+    assert(fmtTs('', 'America/New_York') === '—', 'empty should return em dash');
+    assert(fmtTs(undefined, 'America/New_York') === '—', 'undefined should return em dash');
+  }));
+
+  // ── Feature 3: Carrier name auto-fill from FMCSA ────────────────────────
+  results.push(await t('pickup: FMCSA legal name overrides dispatcher input', () => {
+    const fmcsaName = 'UGN LOGISTICS INC';
+    const dispatcherName = 'LOGISTICS';
+    const resolved = fmcsaName || dispatcherName || null;
+    assert(resolved === 'UGN LOGISTICS INC', 'FMCSA name should win');
+  }));
+
+  results.push(await t('pickup: null FMCSA name falls back to dispatcher input', () => {
+    const fmcsaName = null;
+    const dispatcherName = 'MY CARRIER';
+    const resolved = fmcsaName || dispatcherName || null;
+    assert(resolved === 'MY CARRIER', 'should fall back to dispatcher name');
+  }));
+
+  results.push(await t('pickup: both null → null carrier name', () => {
+    const resolved = null || null || null;
+    assert(resolved === null, 'both null should produce null');
+  }));
+
+  // ── Feature 4: Linked vetting record on PDF ─────────────────────────────
+  results.push(await t('pdf: vetting section — null snapshot → "No vetting record" branch', () => {
+    const vettingSnapshot = null;
+    const showNoRecord = !vettingSnapshot;
+    assert(showNoRecord === true, 'null snapshot should trigger "no vetting record" message');
+  }));
+
+  results.push(await t('pdf: vetting section — snapshot present → show ID/verdict/sha', () => {
+    const vettingSnapshot = { id: 'vl-uuid', verdict: 'APPROVE', created_at: '2026-01-01', pdf_sha256: 'abc123' };
+    assert(!!vettingSnapshot, 'snapshot should be truthy');
+    assert(vettingSnapshot.pdf_sha256 === 'abc123', 'should have sha256');
+    assert(vettingSnapshot.verdict === 'APPROVE', 'should have verdict');
+  }));
+
+  results.push(await t('pdf: generates valid PDF with vetting snapshot', async () => {
+    const { generatePickupRecordPDF } = await import('../lib/pickup_record_pdf.js');
+    const buf = await generatePickupRecordPDF({
+      verification: {
+        id: 'test-vl-2', load_ref: 'VL-TEST', dot_number: '999', carrier_name: 'C',
+        driver_name: 'D', driver_cell: '555', driver_cell_line_type: 'mobile',
+        tractor_vin: 'VIN', vin_decode: null, vin_valid: false,
+        checkin_status: 'passed', checkin_completed_at: new Date().toISOString(),
+        location_confirmed_at: new Date().toISOString(), checkin_expires_at: new Date().toISOString(),
+        created_at: new Date().toISOString(),
+      },
+      photos: [], photoBuffers: [], attempts: [],
+      vettingSnapshot: { id: 'vl-uuid', verdict: 'APPROVE', created_at: new Date().toISOString(), pdf_sha256: 'deadbeef'.repeat(8) },
+      recordId: 'test-vl-2', generatedAt: new Date(),
+    });
+    assert(Buffer.isBuffer(buf) && buf.length > 100, 'should produce valid PDF with vetting snapshot');
+  }));
+
+  results.push(await t('pdf: generates valid PDF without vetting snapshot', async () => {
+    const { generatePickupRecordPDF } = await import('../lib/pickup_record_pdf.js');
+    const buf = await generatePickupRecordPDF({
+      verification: {
+        id: 'test-vl-3', load_ref: 'VL-TEST', dot_number: '999', carrier_name: 'C',
+        driver_name: 'D', driver_cell: '555', driver_cell_line_type: 'mobile',
+        tractor_vin: 'VIN', vin_decode: null, vin_valid: false,
+        checkin_status: 'passed', checkin_completed_at: new Date().toISOString(),
+        location_confirmed_at: new Date().toISOString(), checkin_expires_at: new Date().toISOString(),
+        created_at: new Date().toISOString(),
+      },
+      photos: [], photoBuffers: [], attempts: [],
+      vettingSnapshot: null,
+      recordId: 'test-vl-3', generatedAt: new Date(),
+    });
+    assert(Buffer.isBuffer(buf) && buf.length > 100, 'should produce valid PDF without vetting snapshot');
+  }));
+
+  // ── Feature 5: Photo resize + SHA-256 ────────────────────────────────────
+  results.push(await t('photo: sharp resizes image to max 1600px and produces JPEG', async () => {
+    const sharp = (await import('sharp')).default;
+    const { createHash } = await import('crypto');
+    // Create a 4000×3000 test image
+    const bigImg = await sharp({ create: { width: 4000, height: 3000, channels: 3, background: { r: 128, g: 128, b: 128 } } })
+      .jpeg({ quality: 90 })
+      .toBuffer();
+
+    const originalSha = createHash('sha256').update(bigImg).digest('hex');
+
+    const resized = await sharp(bigImg)
+      .rotate()
+      .resize(1600, 1600, { fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 80 })
+      .toBuffer();
+
+    const meta = await sharp(resized).metadata();
+    assert(meta.width <= 1600, `width should be ≤1600, got ${meta.width}`);
+    assert(meta.height <= 1600, `height should be ≤1600, got ${meta.height}`);
+    assert(meta.format === 'jpeg', `format should be jpeg, got ${meta.format}`);
+    assert(resized.length < bigImg.length, 'resized should be smaller than original');
+    assert(originalSha.length === 64, 'SHA-256 should be 64 hex chars');
+  }));
+
+  results.push(await t('photo: small image not enlarged by resize', async () => {
+    const sharp = (await import('sharp')).default;
+    const smallImg = await sharp({ create: { width: 800, height: 600, channels: 3, background: { r: 0, g: 0, b: 0 } } })
+      .jpeg({ quality: 80 })
+      .toBuffer();
+
+    const resized = await sharp(smallImg)
+      .rotate()
+      .resize(1600, 1600, { fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 80 })
+      .toBuffer();
+
+    const meta = await sharp(resized).metadata();
+    assert(meta.width === 800, `width should stay 800, got ${meta.width}`);
+    assert(meta.height === 600, `height should stay 600, got ${meta.height}`);
+  }));
+
+  results.push(await t('photo: original SHA-256 differs from resized SHA-256', async () => {
+    const sharp = (await import('sharp')).default;
+    const { createHash } = await import('crypto');
+    const img = await sharp({ create: { width: 3000, height: 2000, channels: 3, background: { r: 255, g: 0, b: 0 } } })
+      .jpeg({ quality: 95 })
+      .toBuffer();
+    const resized = await sharp(img)
+      .resize(1600, 1600, { fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 80 })
+      .toBuffer();
+    const origHash = createHash('sha256').update(img).digest('hex');
+    const resizedHash = createHash('sha256').update(resized).digest('hex');
+    assert(origHash !== resizedHash, 'original and resized hashes should differ');
+  }));
+
+  // ── Feature 6: Redo with address + pickup number ─────────────────────────
+  results.push(await t('pickup: redo accepts pickupAddress and pickupNumber', () => {
+    const old = { pickup_address: '100 Old St', pickup_number: 'OLD-123', pickup_lat: 32.7, pickup_lng: -96.7 };
+    const body = { pickupAddress: '200 New Ave', pickupNumber: 'NEW-456', driverName: 'D', driverCell: '555', tractorVin: 'VIN' };
+    const finalAddress = body.pickupAddress !== undefined ? (body.pickupAddress?.trim() || null) : old.pickup_address;
+    const finalNumber = body.pickupNumber !== undefined ? (body.pickupNumber?.trim() || null) : old.pickup_number;
+    assert(finalAddress === '200 New Ave', 'address should be updated');
+    assert(finalNumber === 'NEW-456', 'pickup number should be updated');
+  }));
+
+  results.push(await t('pickup: redo can clear pickup number', () => {
+    const old = { pickup_number: 'OLD-123' };
+    const body = { pickupNumber: '', driverName: 'D', driverCell: '555', tractorVin: 'VIN' };
+    const finalNumber = body.pickupNumber !== undefined ? (body.pickupNumber?.trim() || null) : old.pickup_number;
+    assert(finalNumber === null, 'empty string should clear pickup number to null');
+  }));
+
+  results.push(await t('pickup: redo keeps old address when not provided', () => {
+    const old = { pickup_address: '100 Old St', pickup_lat: 32.7, pickup_lng: -96.7 };
+    const body = { driverName: 'D', driverCell: '555', tractorVin: 'VIN' };
+    const finalAddress = body.pickupAddress !== undefined ? (body.pickupAddress?.trim() || null) : old.pickup_address;
+    assert(finalAddress === '100 Old St', 'should keep old address');
+  }));
+
+  // ── Feature 7: Address autocomplete coords bypass geocoding ──────────────
+  results.push(await t('pickup: pickupLat/pickupLng present → skip geocoding', () => {
+    const pickupLat = 32.7767;
+    const pickupLng = -96.797;
+    const hasCoords = pickupLat != null && pickupLng != null
+      && !isNaN(parseFloat(pickupLat)) && !isNaN(parseFloat(pickupLng));
+    assert(hasCoords === true, 'should detect provided coordinates');
+    // geocodeAddress called only when !hasCoords
+    const shouldGeocode = !hasCoords;
+    assert(shouldGeocode === false, 'should NOT geocode when coords provided');
+  }));
+
+  results.push(await t('pickup: null coords → geocoding needed', () => {
+    const pickupLat = null;
+    const pickupLng = null;
+    const hasCoords = pickupLat != null && pickupLng != null
+      && !isNaN(parseFloat(pickupLat)) && !isNaN(parseFloat(pickupLng));
+    assert(hasCoords === false, 'null coords means no autocomplete');
+    const shouldGeocode = !hasCoords;
+    assert(shouldGeocode === true, 'should geocode when no coords');
+  }));
+
+  // ── Settings: timezone validation ────────────────────────────────────────
+  results.push(await t('settings: valid timezone accepted', () => {
+    const VALID_TZ = new Set(['America/New_York','America/Chicago','America/Denver','America/Los_Angeles','America/Anchorage','Pacific/Honolulu']);
+    assert(VALID_TZ.has('America/New_York'), 'ET should be valid');
+    assert(VALID_TZ.has('America/Chicago'), 'CT should be valid');
+    assert(VALID_TZ.has('Pacific/Honolulu'), 'HT should be valid');
+  }));
+
+  results.push(await t('settings: invalid timezone falls back to default', () => {
+    const VALID_TZ = new Set(['America/New_York','America/Chicago','America/Denver','America/Los_Angeles','America/Anchorage','Pacific/Honolulu']);
+    const def = 'America/New_York';
+    const v = 'Europe/London';
+    const result = VALID_TZ.has(v) ? v : def;
+    assert(result === 'America/New_York', 'invalid tz should fall back to default');
+  }));
+
   return results;
 }

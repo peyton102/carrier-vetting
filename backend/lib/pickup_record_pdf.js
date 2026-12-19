@@ -14,11 +14,34 @@ const C = {
   black:  '#111827',
 };
 
-function fmtTs(v) {
+// Map IANA timezone → short US label
+const TZ_LABELS = {
+  'America/New_York':    'ET',
+  'America/Chicago':     'CT',
+  'America/Denver':      'MT',
+  'America/Los_Angeles': 'PT',
+  'America/Anchorage':   'AKT',
+  'Pacific/Honolulu':    'HT',
+};
+
+function tzLabel(tz) {
+  return TZ_LABELS[tz] || tz?.replace(/^America\//, '').replace(/_/g, ' ') || 'UTC';
+}
+
+/**
+ * Format a timestamp in the given IANA timezone with zone label.
+ * e.g. "Dec 19, 2026, 3:49 PM ET"
+ */
+export function fmtTs(v, tz) {
   if (!v) return '—';
   const d = new Date(v);
   if (isNaN(d.getTime())) return String(v);
-  return d.toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+  const formatted = d.toLocaleString('en-US', {
+    timeZone: tz || 'America/New_York',
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
+  return `${formatted} ${tzLabel(tz)}`;
 }
 
 function statusLabel(s) {
@@ -47,11 +70,13 @@ const PHOTO_LABELS = {
  * @param {object|null} opts.vettingSnapshot — { id, verdict, created_at, pdf_sha256 } from vetting_logs
  * @param {string} opts.recordId      — verification UUID
  * @param {Date} opts.generatedAt
+ * @param {string} [opts.timezone]    — IANA timezone (default: America/New_York)
  * @returns {Promise<Buffer>}
  */
 export function generatePickupRecordPDF(opts) {
   return new Promise((resolve, reject) => {
-    const { verification: v, photos, photoBuffers, attempts, vettingSnapshot, recordId, generatedAt } = opts;
+    const { verification: v, photos, photoBuffers, attempts, vettingSnapshot, recordId, generatedAt, timezone } = opts;
+    const tz = timezone || 'America/New_York';
 
     const doc = new PDFDocument({ size: 'LETTER', margins: { top: 50, bottom: 50, left: 55, right: 55 } });
     const chunks = [];
@@ -101,21 +126,22 @@ export function generatePickupRecordPDF(opts) {
     dataRow('Carrier Name', v.carrier_name);
     dataRow('Pickup Address', v.pickup_address);
     if (v.pickup_lat != null) dataRow('Pickup Coordinates', `${v.pickup_lat}, ${v.pickup_lng}`);
+    // Show pickup number on the record when check-in passed
+    if (v.pickup_number && v.checkin_status === 'passed') {
+      dataRow('Pickup Number', v.pickup_number);
+    }
 
-    // ── Vetting Snapshot ──────────────────────────────────────────────
+    // ── Linked Vetting Certificate ──────────────────────────────────
+    sectionHeader('Linked Vetting Certificate');
     if (vettingSnapshot) {
-      sectionHeader('Linked Vetting Certificate');
       dataRow('Vetting Record ID', vettingSnapshot.id);
       dataRow('Verdict', vettingSnapshot.verdict);
-      dataRow('Vetting Date', fmtTs(vettingSnapshot.created_at));
+      dataRow('Vetting Date', fmtTs(vettingSnapshot.created_at, tz));
       if (vettingSnapshot.pdf_sha256) {
         dataRow('Certificate SHA-256', vettingSnapshot.pdf_sha256);
       }
-    }
-
-    // ── Pickup Number ───────────────────────────────────────────────
-    if (v.pickup_number) {
-      dataRow('Pickup Number', v.pickup_number);
+    } else {
+      dataRow('Status', 'No vetting record linked to this load');
     }
 
     // ── Driver & Equipment ────────────────────────────────────────────
@@ -140,13 +166,13 @@ export function generatePickupRecordPDF(opts) {
     // ── Check-in Results ──────────────────────────────────────────────
     sectionHeader('Check-in Results');
     dataRow('Status', statusLabel(v.checkin_status));
-    dataRow('Location Confirmed', fmtTs(v.location_confirmed_at));
-    dataRow('Completed At', fmtTs(v.checkin_completed_at));
+    dataRow('Location Confirmed', fmtTs(v.location_confirmed_at, tz));
+    dataRow('Completed At', fmtTs(v.checkin_completed_at, tz));
     if (v.checkin_name_confirmed) dataRow('Driver Confirmed Name', v.checkin_name_confirmed);
     if (v.checkin_lat != null) dataRow('Driver Location', `${v.checkin_lat}, ${v.checkin_lng}`);
     if (v.checkin_distance_mi != null) dataRow('Distance from Pickup', `${v.checkin_distance_mi} miles`);
-    dataRow('Token Expires', fmtTs(v.checkin_expires_at));
-    dataRow('Created', fmtTs(v.created_at));
+    dataRow('Token Expires', fmtTs(v.checkin_expires_at, tz));
+    dataRow('Created', fmtTs(v.created_at, tz));
 
     // ── Check-in Attempts ─────────────────────────────────────────────
     if (attempts && attempts.length > 0) {
@@ -154,7 +180,7 @@ export function generatePickupRecordPDF(opts) {
       for (const a of attempts) {
         if (y > doc.page.height - 50) { doc.addPage(); y = doc.page.margins.top; }
         const dist = a.distance_mi != null ? `${a.distance_mi} mi` : 'N/A';
-        const line = `${fmtTs(a.attempted_at)} | Name: ${a.name_entered || '—'} | Dist: ${dist} | Result: ${a.result}`;
+        const line = `${fmtTs(a.attempted_at, tz)} | Name: ${a.name_entered || '—'} | Dist: ${dist} | Result: ${a.result}`;
         const mismatch = a.name_mismatch ? ' [NAME MISMATCH]' : '';
         doc.font('Helvetica').fontSize(8).fillColor(a.result === 'passed' ? C.green : C.red)
           .text(`${line}${mismatch}`, doc.page.margins.left + 8, y, { width: W - 16 });
@@ -177,7 +203,11 @@ export function generatePickupRecordPDF(opts) {
         y += 14;
 
         doc.font('Helvetica').fontSize(7).fillColor(C.gray)
-          .text(`Uploaded: ${fmtTs(p.uploaded_at)}`, doc.page.margins.left + 8, y, { width: W - 16 });
+          .text(`Uploaded: ${fmtTs(p.uploaded_at, tz)}`, doc.page.margins.left + 8, y, { width: W - 16 });
+        if (p.original_sha256) {
+          y += 10;
+          doc.text(`Original SHA-256: ${p.original_sha256}`, doc.page.margins.left + 8, y, { width: W - 16 });
+        }
         y += 12;
 
         if (buf && buf.length > 0) {
@@ -207,7 +237,7 @@ export function generatePickupRecordPDF(opts) {
     doc.font('Helvetica').fontSize(7).fillColor(C.gray)
       .text(`Record ID: ${recordId}`, doc.page.margins.left, y, { width: W });
     y += 10;
-    doc.text(`Generated: ${generatedAt.toISOString()}`, doc.page.margins.left, y, { width: W });
+    doc.text(`Generated: ${fmtTs(generatedAt, tz)}`, doc.page.margins.left, y, { width: W });
     y += 10;
     doc.text(
       'This document is an immutable record. The SHA-256 hash stored in the database can verify its integrity.',

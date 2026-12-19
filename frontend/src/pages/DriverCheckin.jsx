@@ -124,45 +124,24 @@ export default function DriverCheckin() {
     setPhotoErr('');
     setPhotos(p => ({ ...p, [photoType]: 'uploading' }));
     try {
-      // 1. Get signed upload URL
-      const urlRes = await fetch(`/api/checkin/${token}/upload`, {
+      // Upload photo to backend for server-side resize + storage
+      const uploadRes = await fetch(`/api/checkin/${token}/upload?photoType=${photoType}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ photoType }),
-      });
-      const urlData = await urlRes.json();
-      if (!urlRes.ok) {
-        setPhotoErr(urlData.error || 'Could not get upload URL');
-        setPhotos(p => ({ ...p, [photoType]: 'error' }));
-        return;
-      }
-
-      // 2. Upload directly to Supabase Storage
-      const uploadRes = await fetch(urlData.signedUrl, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'image/jpeg' },
+        headers: { 'Content-Type': file.type || 'image/jpeg' },
         body: file,
       });
-
+      const d = await uploadRes.json();
       if (!uploadRes.ok) {
-        setPhotoErr('Upload failed — please try again');
+        setPhotoErr(d.error || 'Upload failed — please try again');
         setPhotos(p => ({ ...p, [photoType]: 'error' }));
         return;
       }
 
       setPhotos(p => ({ ...p, [photoType]: 'done' }));
 
-      // 3. Notify backend to check if all photos are in → auto-pass
-      const completeRes = await fetch(`/api/checkin/${token}/complete`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-      });
-      if (completeRes.ok) {
-        const d = await completeRes.json();
-        if (d.status === 'passed') {
-          setResult({ status: 'passed', message: d.message });
-          setStep('done');
-        }
+      if (d.status === 'passed') {
+        setResult({ status: 'passed', message: d.message });
+        setStep('done');
       }
     } catch {
       setPhotoErr('Upload failed — check your connection and try again');

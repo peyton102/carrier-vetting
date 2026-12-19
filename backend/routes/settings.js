@@ -61,6 +61,7 @@ router.put('/', async (req, res, next) => {
       reinstatement_action:                      oneOf(b.reinstatementAction, D.reinstatementAction, ['hold', 'note']),
       contract_only_action:                      oneOf(b.contractOnlyAction,    D.contractOnlyAction,    ['reject', 'hold']),
       broker_authority_action:                   oneOf(b.brokerAuthorityAction, D.brokerAuthorityAction, ['reject', 'hold']),
+      timezone:                                   validTz(b.timezone, D.timezone),
       updated_at:                                new Date().toISOString(),
     };
 
@@ -96,6 +97,10 @@ function oneOf(v, def, allowed) {
 }
 function boolOr(v, def) {
   return (v === undefined || v === null) ? def : !!v;
+}
+const VALID_TZ = new Set(['America/New_York','America/Chicago','America/Denver','America/Los_Angeles','America/Anchorage','Pacific/Honolulu']);
+function validTz(v, def) {
+  return VALID_TZ.has(v) ? v : def;
 }
 
 export default router;

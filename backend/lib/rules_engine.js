@@ -85,6 +85,7 @@ export const DEFAULT_SETTINGS = {
   // Carrier also holds active or pending FMCSA broker authority.
   // 'reject' = RED (no override), 'hold' = YELLOW (manager review)
   brokerAuthorityAction: 'reject',
+  timezone: 'America/New_York',
 };
 
 // Format an ISO date (YYYY-MM-DD) as MM/DD/YYYY for display in reason strings.

@@ -16,8 +16,26 @@ import { finalizeRecord } from '../lib/pickup_finalize.js';
 
 const router = express.Router();
 
+const FMCSA_BASE = 'https://mobile.fmcsa.dot.gov/qc/services';
+
 function getSupabase() {
   return createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+}
+
+/** Quick FMCSA carrier name lookup by DOT. Returns legal name or null. */
+async function lookupCarrierName(dot) {
+  const webKey = process.env.FMCSA_WEBKEY;
+  if (!webKey) return null;
+  try {
+    const url = `${FMCSA_BASE}/carriers/${dot}?webKey=${encodeURIComponent(webKey)}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(8_000) });
+    if (!res.ok) return null;
+    const json = await res.json();
+    const c = json?.content?.carrier || json?.content;
+    return c?.legalName || null;
+  } catch {
+    return null;
+  }
 }
 
 // ── POST /api/pickup — create a new pickup verification ─────────────────────
@@ -28,6 +46,7 @@ router.post('/', async (req, res, next) => {
       loadRef, vettingLogId, dotNumber, carrierName,
       driverName, driverCell, tractorVin, tractorUnit,
       trailerNumber, pickupAddress, pickupNumber,
+      pickupLat, pickupLng,  // optional: from address autocomplete
     } = req.body;
 
     // Required fields
@@ -51,12 +70,24 @@ router.post('/', async (req, res, next) => {
       }
     }
 
-    // Run VIN decode, phone line type check, and address geocode in parallel
-    const [vinResult, lineResult, geoResult] = await Promise.all([
+    // Resolve coordinates: use provided coords (from autocomplete), else geocode
+    const hasCoords = pickupLat != null && pickupLng != null
+      && !isNaN(parseFloat(pickupLat)) && !isNaN(parseFloat(pickupLng));
+
+    // Run VIN decode, phone check, carrier name lookup, and geocode in parallel
+    const [vinResult, lineResult, fmcsaName, geoResult] = await Promise.all([
       decodeVin(tractorVin),
       checkLineType(driverCell),
-      geocodeAddress(pickupAddress),
+      lookupCarrierName(String(dotNumber).replace(/\D/g, '')),
+      hasCoords ? null : geocodeAddress(pickupAddress),
     ]);
+
+    // Use FMCSA legal name if available, else dispatcher's input
+    const resolvedCarrierName = fmcsaName || carrierName || null;
+
+    // Resolve final coordinates
+    const finalLat = hasCoords ? parseFloat(pickupLat) : geoResult?.lat ?? null;
+    const finalLng = hasCoords ? parseFloat(pickupLng) : geoResult?.lng ?? null;
 
     // Fetch settings for expiry
     const cfg = await fetchSettings(tenant);
@@ -70,7 +101,7 @@ router.post('/', async (req, res, next) => {
       load_ref:              loadRef.trim(),
       vetting_log_id:        vettingLogId || null,
       dot_number:            String(dotNumber).replace(/\D/g, ''),
-      carrier_name:          carrierName || null,
+      carrier_name:          resolvedCarrierName,
       driver_name:           driverName.trim(),
       driver_cell:           driverCell.trim(),
       driver_cell_line_type: lineResult.lineType,
@@ -83,15 +114,15 @@ router.post('/', async (req, res, next) => {
       checkin_status:        'pending',
       checkin_expires_at:    checkinExpiresAt,
       pickup_address:        pickupAddress?.trim() || null,
-      pickup_lat:            geoResult?.lat ?? null,
-      pickup_lng:            geoResult?.lng ?? null,
+      pickup_lat:            finalLat,
+      pickup_lng:            finalLng,
       pickup_number:         pickupNumber?.trim() || null,
     };
 
     const { data, error: insertErr } = await supabase
       .from('pickup_verifications')
       .insert(row)
-      .select('id, checkin_token, checkin_expires_at, checkin_status, created_at')
+      .select('id, checkin_token, checkin_expires_at, checkin_status, created_at, carrier_name')
       .single();
 
     if (insertErr) throw insertErr;
@@ -102,6 +133,7 @@ router.post('/', async (req, res, next) => {
       checkinExpiresAt: data.checkin_expires_at,
       checkinStatus:    data.checkin_status,
       createdAt:        data.created_at,
+      carrierName:      data.carrier_name,
       vinDecode:        vinResult,
       lineType:         lineResult,
     });
@@ -286,6 +318,7 @@ router.post('/:id/expire', async (req, res, next) => {
 // Works on any status (pending, expired, passed, failed).
 // If old is pending, it gets expired first. Passed/failed rows are frozen —
 // the link lives on the NEW row as replaces_id (pointing back to the old one).
+// Dispatcher can edit pickup address and pickup number on redo.
 router.post('/:id/redo', async (req, res, next) => {
   try {
     const tenant = req.auth.tenant;
@@ -314,17 +347,41 @@ router.post('/:id/redo', async (req, res, next) => {
 
     const {
       driverName, driverCell, tractorVin, tractorUnit, trailerNumber,
+      pickupAddress, pickupNumber, pickupLat, pickupLng,
     } = req.body;
 
     if (!driverName?.trim()) return res.status(400).json({ error: 'driverName is required' });
     if (!driverCell?.trim()) return res.status(400).json({ error: 'driverCell is required' });
     if (!tractorVin?.trim()) return res.status(400).json({ error: 'tractorVin is required' });
 
-    // VIN decode + phone check in parallel
-    const [vinResult, lineResult] = await Promise.all([
+    // Determine if address changed — if so, geocode (or use provided coords)
+    const addressChanged = pickupAddress !== undefined && pickupAddress !== old.pickup_address;
+    const hasCoords = pickupLat != null && pickupLng != null
+      && !isNaN(parseFloat(pickupLat)) && !isNaN(parseFloat(pickupLng));
+
+    // VIN decode + phone check + geocode (if address changed) in parallel
+    const [vinResult, lineResult, geoResult] = await Promise.all([
       decodeVin(tractorVin),
       checkLineType(driverCell),
+      addressChanged && !hasCoords ? geocodeAddress(pickupAddress) : null,
     ]);
+
+    // Resolve address and coordinates
+    const finalAddress = pickupAddress !== undefined ? (pickupAddress?.trim() || null) : old.pickup_address;
+    let finalLat, finalLng;
+    if (hasCoords) {
+      finalLat = parseFloat(pickupLat);
+      finalLng = parseFloat(pickupLng);
+    } else if (addressChanged && geoResult) {
+      finalLat = geoResult.lat;
+      finalLng = geoResult.lng;
+    } else if (!addressChanged) {
+      finalLat = old.pickup_lat;
+      finalLng = old.pickup_lng;
+    } else {
+      finalLat = null;
+      finalLng = null;
+    }
 
     const cfg = await fetchSettings(tenant);
     const expiryHours = parseInt(cfg.pickupCheckinExpiryHours, 10) || 24;
@@ -348,10 +405,10 @@ router.post('/:id/redo', async (req, res, next) => {
       checkin_token:         checkinToken,
       checkin_status:        'pending',
       checkin_expires_at:    checkinExpiresAt,
-      pickup_address:        old.pickup_address,
-      pickup_lat:            old.pickup_lat,
-      pickup_lng:            old.pickup_lng,
-      pickup_number:         old.pickup_number,
+      pickup_address:        finalAddress,
+      pickup_lat:            finalLat,
+      pickup_lng:            finalLng,
+      pickup_number:         pickupNumber !== undefined ? (pickupNumber?.trim() || null) : old.pickup_number,
       replaces_id:           old.id,
     };
 

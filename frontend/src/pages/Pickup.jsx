@@ -51,7 +51,7 @@ function statusBadge(s) {
   return <Badge type="yellow">Pending</Badge>;
 }
 
-export default function Pickup() {
+export default function Pickup({ settings }) {
   const [form, setForm] = useState({
     loadRef: '', dotNumber: '', carrierName: '',
     driverName: '', driverCell: '', tractorVin: '',
@@ -68,7 +68,44 @@ export default function Pickup() {
   const [failing, setFailing] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [redoing, setRedoing] = useState(false);
-  const [redoForm, setRedoForm] = useState(null); // { driverName, driverCell, tractorVin, tractorUnit, trailerNumber }
+  const [redoForm, setRedoForm] = useState(null);
+  const [addrSuggestions, setAddrSuggestions] = useState([]);
+  const [addrTimer, setAddrTimer] = useState(null);
+
+  const tz = settings?.timezone || 'America/New_York';
+  const tzShort = { 'America/New_York': 'ET', 'America/Chicago': 'CT', 'America/Denver': 'MT', 'America/Los_Angeles': 'PT' }[tz] || tz?.replace(/^America\//, '').replace(/_/g, ' ') || 'UTC';
+
+  function fmtTime(v) {
+    if (!v) return '—';
+    try {
+      return new Date(v).toLocaleString('en-US', { timeZone: tz, dateStyle: 'medium', timeStyle: 'short' }) + ' ' + tzShort;
+    } catch { return new Date(v).toLocaleString(); }
+  }
+  function fmtDate(v) {
+    if (!v) return '—';
+    try {
+      return new Date(v).toLocaleDateString('en-US', { timeZone: tz, dateStyle: 'medium' });
+    } catch { return new Date(v).toLocaleDateString(); }
+  }
+
+  function searchAddress(query, setter) {
+    if (addrTimer) clearTimeout(addrTimer);
+    if (!query || query.length < 4) { setAddrSuggestions([]); return; }
+    const t = setTimeout(async () => {
+      try {
+        const res = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&countrycodes=us&format=json&limit=5&addressdetails=1`, {
+          headers: { 'Accept': 'application/json' },
+        });
+        if (res.ok) setAddrSuggestions(await res.json());
+      } catch { /* ignore */ }
+    }, 350);
+    setAddrTimer(t);
+  }
+
+  function pickSuggestion(s, setter) {
+    setter(prev => ({ ...prev, pickupAddress: s.display_name, pickupLat: parseFloat(s.lat), pickupLng: parseFloat(s.lon) }));
+    setAddrSuggestions([]);
+  }
 
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }));
 
@@ -87,10 +124,12 @@ export default function Pickup() {
     e.preventDefault();
     setError(''); setResult(null); setSubmitting(true);
     try {
+      const payload = { ...form };
+      if (!payload.pickupLat) { delete payload.pickupLat; delete payload.pickupLng; }
       const res = await fetch('/api/pickup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(form),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) { setError(data.error || 'Failed'); return; }
@@ -156,10 +195,12 @@ export default function Pickup() {
     if (!redoForm) return;
     setRedoing(true);
     try {
+      const payload = { ...redoForm };
+      if (!payload.pickupLat) { delete payload.pickupLat; delete payload.pickupLng; }
       const res = await fetch(`/api/pickup/${id}/redo`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(redoForm),
+        body: JSON.stringify(payload),
       });
       if (res.ok) {
         const data = await res.json();
@@ -192,8 +233,22 @@ export default function Pickup() {
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 16px' }}>
             <div><label style={label}>Load Ref *</label><input style={input} value={form.loadRef} onChange={set('loadRef')} required /></div>
             <div><label style={label}>DOT Number *</label><input style={input} value={form.dotNumber} onChange={set('dotNumber')} required /></div>
-            <div><label style={label}>Carrier Name</label><input style={input} value={form.carrierName} onChange={set('carrierName')} /></div>
-            <div><label style={label}>Pickup Address</label><input style={input} value={form.pickupAddress} onChange={set('pickupAddress')} placeholder="123 Main St, City, ST 12345" /></div>
+            <div><label style={label}>Carrier Name</label><input style={input} value={form.carrierName} onChange={set('carrierName')} placeholder="Auto-filled from FMCSA" /></div>
+            <div style={{ position: 'relative' }}>
+              <label style={label}>Pickup Address</label>
+              <input style={input} value={form.pickupAddress} onChange={e => { set('pickupAddress')(e); searchAddress(e.target.value, setForm); }} placeholder="Start typing a US address…" autoComplete="off" />
+              {addrSuggestions.length > 0 && (
+                <div style={{ position: 'absolute', top: '100%', left: 0, right: 0, zIndex: 10, background: '#fff', border: '1px solid #cbd5e1', borderRadius: 6, maxHeight: 180, overflow: 'auto', boxShadow: '0 4px 12px rgba(0,0,0,.1)' }}>
+                  {addrSuggestions.map((s, i) => (
+                    <div key={i} style={{ padding: '6px 10px', fontSize: 12, cursor: 'pointer', borderBottom: '1px solid #f1f5f9' }}
+                      onClick={() => pickSuggestion(s, setForm)}
+                      onMouseDown={e => e.preventDefault()}>
+                      {s.display_name}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
             <div><label style={label}>Pickup Number</label><input style={input} value={form.pickupNumber} onChange={set('pickupNumber')} placeholder="Hidden until check-in passes" /></div>
           </div>
 
@@ -235,7 +290,7 @@ export default function Pickup() {
               <button onClick={() => copyLink(result.checkinToken)} style={{ ...btn('#e2e8f0', '#334155'), padding: '3px 10px', fontSize: 12 }}>Copy</button>
             </div>
             <div style={{ fontSize: 12, color: '#64748b' }}>
-              Expires: {new Date(result.checkinExpiresAt).toLocaleString()}
+              Expires: {fmtTime(result.checkinExpiresAt)}
             </div>
           </div>
         )}
@@ -272,13 +327,13 @@ export default function Pickup() {
                   ['Check-in Status', null, statusBadge(detail.checkin_status)],
                   ['Check-in Link', null, <span key="cl"><code style={{ fontSize: 11 }}>{checkinLink(detail.checkin_token)}</code> <button onClick={() => copyLink(detail.checkin_token)} style={{ ...btn('#e2e8f0', '#334155'), padding: '2px 8px', fontSize: 11 }}>Copy</button></span>],
                   ...(detail.checkin_completed_at ? [
-                    ['Check-in Time', new Date(detail.checkin_completed_at).toLocaleString()],
+                    ['Check-in Time', fmtTime(detail.checkin_completed_at)],
                     ['Driver Confirmed', detail.checkin_name_confirmed],
                     ['Distance', detail.checkin_distance_mi != null ? `${detail.checkin_distance_mi} miles` : 'No pickup address'],
                     ['Location', detail.checkin_lat != null ? `${detail.checkin_lat.toFixed(5)}, ${detail.checkin_lng.toFixed(5)}` : '—'],
                   ] : []),
-                  ['Expires', new Date(detail.checkin_expires_at).toLocaleString()],
-                  ['Created', new Date(detail.created_at).toLocaleString()],
+                  ['Expires', fmtTime(detail.checkin_expires_at)],
+                  ['Created', fmtTime(detail.created_at)],
                 ].map(([lbl, val, el], i) => (
                   <tr key={i} style={{ borderBottom: '1px solid #f1f5f9' }}>
                     <td style={{ padding: '6px 8px', fontWeight: 600, color: '#475569', whiteSpace: 'nowrap' }}>{lbl}</td>
@@ -315,7 +370,7 @@ export default function Pickup() {
                   <tbody>
                     {attempts.map(a => (
                       <tr key={a.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                        <td style={{ padding: '4px 6px', whiteSpace: 'nowrap', color: '#64748b' }}>{new Date(a.attempted_at).toLocaleString()}</td>
+                        <td style={{ padding: '4px 6px', whiteSpace: 'nowrap', color: '#64748b' }}>{fmtTime(a.attempted_at)}</td>
                         <td style={{ padding: '4px 6px' }}>
                           {a.name_entered}
                           {a.name_mismatch && <Badge type="red">mismatch</Badge>}
@@ -359,15 +414,31 @@ export default function Pickup() {
               <div style={{ marginTop: 12, borderTop: '1px solid #e2e8f0', paddingTop: 12 }}>
                 {!redoForm ? (
                   <button
-                    onClick={() => setRedoForm({ driverName: detail.driver_name, driverCell: detail.driver_cell, tractorVin: detail.tractor_vin, tractorUnit: detail.tractor_unit || '', trailerNumber: detail.trailer_number || '' })}
+                    onClick={() => setRedoForm({ driverName: detail.driver_name, driverCell: detail.driver_cell, tractorVin: detail.tractor_vin, tractorUnit: detail.tractor_unit || '', trailerNumber: detail.trailer_number || '', pickupAddress: detail.pickup_address || '', pickupNumber: detail.pickup_number || '' })}
                     style={{ ...btn('#475569'), padding: '8px 16px', fontSize: 13 }}
                   >
                     Redo Check-in (substitute driver/truck)
                   </button>
                 ) : (
                   <div style={{ background: '#f8fafc', borderRadius: 8, padding: 12, border: '1px solid #e2e8f0' }}>
-                    <div style={{ fontSize: 13, fontWeight: 700, color: '#475569', marginBottom: 8 }}>New Driver & Equipment</div>
+                    <div style={{ fontSize: 13, fontWeight: 700, color: '#475569', marginBottom: 8 }}>Redo Verification</div>
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px 12px', fontSize: 12 }}>
+                      <div style={{ position: 'relative' }}>
+                        <label style={label}>Pickup Address</label>
+                        <input style={input} value={redoForm.pickupAddress} onChange={e => { setRedoForm(f => ({...f, pickupAddress: e.target.value, pickupLat: undefined, pickupLng: undefined})); searchAddress(e.target.value, setRedoForm); }} autoComplete="off" />
+                        {addrSuggestions.length > 0 && (
+                          <div style={{ position: 'absolute', top: '100%', left: 0, right: 0, zIndex: 10, background: '#fff', border: '1px solid #cbd5e1', borderRadius: 6, maxHeight: 180, overflow: 'auto', boxShadow: '0 4px 12px rgba(0,0,0,.1)' }}>
+                            {addrSuggestions.map((s, i) => (
+                              <div key={i} style={{ padding: '6px 10px', fontSize: 12, cursor: 'pointer', borderBottom: '1px solid #f1f5f9' }}
+                                onClick={() => pickSuggestion(s, setRedoForm)}
+                                onMouseDown={e => e.preventDefault()}>
+                                {s.display_name}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <div><label style={label}>Pickup Number</label><input style={input} value={redoForm.pickupNumber} onChange={e => setRedoForm(f => ({...f, pickupNumber: e.target.value}))} /></div>
                       <div><label style={label}>Driver Name *</label><input style={input} value={redoForm.driverName} onChange={e => setRedoForm(f => ({...f, driverName: e.target.value}))} /></div>
                       <div><label style={label}>Driver Cell *</label><input style={input} value={redoForm.driverCell} onChange={e => setRedoForm(f => ({...f, driverCell: e.target.value}))} /></div>
                       <div style={{ gridColumn: 'span 2' }}><label style={label}>Tractor VIN *</label><input style={input} value={redoForm.tractorVin} onChange={e => setRedoForm(f => ({...f, tractorVin: e.target.value}))} /></div>
@@ -378,7 +449,7 @@ export default function Pickup() {
                       <button onClick={() => handleRedo(detail.id)} disabled={redoing} style={{ ...btn(redoing ? '#e2e8f0' : '#f97316', redoing ? '#94a3b8' : '#fff'), padding: '7px 14px', fontSize: 12 }}>
                         {redoing ? 'Creating…' : 'Create New Check-in'}
                       </button>
-                      <button onClick={() => setRedoForm(null)} style={{ ...btn('#f1f5f9', '#475569'), padding: '7px 14px', fontSize: 12 }}>Cancel</button>
+                      <button onClick={() => { setRedoForm(null); setAddrSuggestions([]); }} style={{ ...btn('#f1f5f9', '#475569'), padding: '7px 14px', fontSize: 12 }}>Cancel</button>
                     </div>
                   </div>
                 )}
@@ -436,7 +507,7 @@ export default function Pickup() {
                     <td style={{ padding: '6px 8px' }}>{r.vin_valid === true ? vinBadge(r.vin_decode) : r.vin_valid === false ? <Badge type="red">Invalid</Badge> : '—'}</td>
                     <td style={{ padding: '6px 8px' }}>{lineTypeBadge(r.driver_cell_line_type)}</td>
                     <td style={{ padding: '6px 8px' }}>{statusBadge(r.checkin_status)}</td>
-                    <td style={{ padding: '6px 8px', color: '#64748b', whiteSpace: 'nowrap' }}>{new Date(r.created_at).toLocaleDateString()}</td>
+                    <td style={{ padding: '6px 8px', color: '#64748b', whiteSpace: 'nowrap' }}>{fmtDate(r.created_at)}</td>
                     <td style={{ padding: '6px 8px' }}>
                       <button onClick={() => viewDetail(r.id)} style={{ ...btn('#f1f5f9', '#334155'), padding: '3px 10px', fontSize: 12 }}>View</button>
                     </td>

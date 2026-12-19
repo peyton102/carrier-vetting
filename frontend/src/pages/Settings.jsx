@@ -476,6 +476,26 @@ export default function Settings({ settings, onSave }) {
           />
         </div>
 
+        {/* ── Timezone ── */}
+        <div style={s.card}>
+          <div style={s.cardHead}>Timezone</div>
+          <p style={{ fontSize: 12, color: '#475569', marginTop: 0, marginBottom: 12 }}>
+            All times on pickup records and dashboards are shown in this timezone.
+          </p>
+          <select
+            value={form.timezone ?? 'America/New_York'}
+            onChange={e => set('timezone', e.target.value)}
+            style={s.input}
+          >
+            <option value="America/New_York">Eastern (ET)</option>
+            <option value="America/Chicago">Central (CT)</option>
+            <option value="America/Denver">Mountain (MT)</option>
+            <option value="America/Los_Angeles">Pacific (PT)</option>
+            <option value="America/Anchorage">Alaska (AKT)</option>
+            <option value="Pacific/Honolulu">Hawaii (HT)</option>
+          </select>
+        </div>
+
         {/* ── Save ── */}
         <div style={s.btnRow}>
           <button type="submit" style={s.btn(saving)} disabled={saving}>

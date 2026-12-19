@@ -10,6 +10,8 @@
 //   1. Driver confirms location (inside geofence) → location_confirmed_at set,
 //      status stays 'pending' so photos can still be inserted.
 //   2. Driver uploads all 4 required photos (cdl, cab_door, license_plate, trailer).
+//      Photos are uploaded to the backend, resized (max 1600px, JPEG 80%), and
+//      the original's SHA-256 is recorded for tamper-evidence.
 //   3. After 4th photo → auto-transition to 'passed', checkin_completed_at set.
 //   - Outside geofence → stays 'pending', attempt logged, driver told to retry.
 //   - 'failed' only by dispatcher action or name mismatch flag.
@@ -18,7 +20,8 @@
 
 import express from 'express';
 import { createClient } from '@supabase/supabase-js';
-import { randomUUID } from 'crypto';
+import { randomUUID, createHash } from 'crypto';
+import sharp from 'sharp';
 import { distanceMiles } from '../lib/geocode.js';
 import { fetchSettings } from '../lib/settings.js';
 import { finalizeRecord } from '../lib/pickup_finalize.js';
@@ -26,6 +29,9 @@ import { finalizeRecord } from '../lib/pickup_finalize.js';
 const PHOTO_BUCKET   = 'pickup-verification-photos';
 const ALLOWED_PHOTO_TYPES = new Set(['cdl', 'cab_door', 'license_plate', 'trailer']);
 const REQUIRED_PHOTO_COUNT = 4;
+const MAX_PHOTO_BYTES = 10 * 1024 * 1024; // 10 MB raw upload limit
+const RESIZE_MAX_PX   = 1600;
+const JPEG_QUALITY     = 80;
 
 const router = express.Router();
 
@@ -300,15 +306,16 @@ router.post('/:token/submit', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-// ── POST /api/checkin/:token/upload — get a signed upload URL for a photo ────
-// Only allowed while status is 'pending'. After upload, checks if all 4 photos
-// are present + location confirmed → auto-transitions to 'passed'.
+// ── POST /api/checkin/:token/upload — upload a photo (server-side resize) ────
+// Accepts raw image body (Content-Type: image/*). Resizes to max 1600px long
+// side, JPEG quality 80. Computes SHA-256 of the original before resize.
+// After storing, checks if all 4 photos are present + location confirmed → auto-pass.
 router.post('/:token/upload', async (req, res, next) => {
   try {
     const data = await loadByToken(req.params.token, res);
     if (!data) return;
 
-    const { photoType } = req.body;
+    const photoType = req.query.photoType || req.headers['x-photo-type'];
 
     if (!photoType || !ALLOWED_PHOTO_TYPES.has(photoType)) {
       return res.status(400).json({
@@ -330,18 +337,44 @@ router.post('/:token/upload', async (req, res, next) => {
       return res.status(409).json({ error: `A ${photoType} photo has already been uploaded` });
     }
 
-    // Build storage path: {tenant}/{verification_id}/{type}_{uuid}.jpg
+    // Read the raw body
+    const chunks = [];
+    let totalBytes = 0;
+    for await (const chunk of req) {
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_PHOTO_BYTES) {
+        return res.status(413).json({ error: 'Photo must be under 10 MB' });
+      }
+      chunks.push(chunk);
+    }
+    const rawBuffer = Buffer.concat(chunks);
+
+    if (rawBuffer.length === 0) {
+      return res.status(400).json({ error: 'No photo data received' });
+    }
+
+    // SHA-256 of the original (before resize)
+    const originalSha256 = createHash('sha256').update(rawBuffer).digest('hex');
+
+    // Resize: max 1600px on the long side, JPEG quality 80
+    const resized = await sharp(rawBuffer)
+      .rotate() // auto-orient from EXIF
+      .resize(RESIZE_MAX_PX, RESIZE_MAX_PX, { fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: JPEG_QUALITY })
+      .toBuffer();
+
+    // Build storage path
     const fileId = randomUUID();
     const storagePath = `${data.tenant_slug}/${data.id}/${photoType}_${fileId}.jpg`;
 
-    // Create signed upload URL
-    const { data: signed, error: signErr } = await supabase.storage
+    // Upload to Supabase Storage
+    const { error: upErr } = await supabase.storage
       .from(PHOTO_BUCKET)
-      .createSignedUploadUrl(storagePath);
+      .upload(storagePath, resized, { contentType: 'image/jpeg', upsert: false });
 
-    if (signErr) throw signErr;
+    if (upErr) throw upErr;
 
-    // Pre-register the photo row (storage_path set, file not yet uploaded)
+    // Insert photo row with original_sha256
     const { error: insertErr } = await supabase
       .from('pickup_verification_photos')
       .insert({
@@ -349,23 +382,38 @@ router.post('/:token/upload', async (req, res, next) => {
         photo_type:        photoType,
         storage_path:      storagePath,
         original_filename: `${photoType}.jpg`,
+        original_sha256:   originalSha256,
       });
 
     if (insertErr) throw insertErr;
 
+    // Check if all 4 photos + location → auto-pass
+    const passed = await tryAutoPass(supabase, data.id);
+
+    // Count current photos
+    const { data: photos } = await supabase
+      .from('pickup_verification_photos')
+      .select('photo_type')
+      .eq('verification_id', data.id);
+    const uploaded = (photos ?? []).map(p => p.photo_type);
+
     res.json({
-      signedUrl:   signed.signedUrl,
-      token:       signed.token,
-      path:        signed.path,
+      status:              passed ? 'passed' : 'pending',
       photoType,
-      storagePath,
+      originalSha256,
+      uploadedPhotoTypes:  uploaded,
+      locationConfirmed:   !!data.location_confirmed_at,
+      allPhotosUploaded:   uploaded.length >= REQUIRED_PHOTO_COUNT,
+      message:             passed
+        ? 'Check-in complete — your dispatcher has been notified'
+        : `${REQUIRED_PHOTO_COUNT - uploaded.length} photo(s) remaining`,
     });
   } catch (e) { next(e); }
 });
 
 // ── POST /api/checkin/:token/complete — called after each photo upload ───────
-// Checks if all 4 photos are present + location confirmed → auto-pass.
-// The frontend calls this after a successful Storage upload to trigger the check.
+// Legacy endpoint kept for backwards compatibility. Now the /upload endpoint
+// does the auto-pass check itself, but older clients may still call /complete.
 router.post('/:token/complete', async (req, res, next) => {
   try {
     const data = await loadByToken(req.params.token, res);

@@ -3,6 +3,7 @@
 
 import { createHash } from 'crypto';
 import { generatePickupRecordPDF } from './pickup_record_pdf.js';
+import { fetchSettings } from './settings.js';
 
 const PHOTO_BUCKET  = 'pickup-verification-photos';
 const RECORD_BUCKET = 'pickup-verification-photos';
@@ -15,16 +16,16 @@ const RECORD_BUCKET = 'pickup-verification-photos';
 export async function finalizeRecord(supabase, pv) {
   if (pv.record_hash) return null; // already finalized
 
-  // Load photos, attempts, and vetting log in parallel
+  // Load photos, attempts, vetting log, and settings in parallel
   const vettingLogQuery = pv.vetting_log_id
     ? supabase.from('vetting_logs').select('id, verdict, created_at, pdf_sha256')
         .eq('id', pv.vetting_log_id).single()
     : Promise.resolve({ data: null });
 
-  const [photosResult, attemptsResult, vettingResult] = await Promise.all([
+  const [photosResult, attemptsResult, vettingResult, settings] = await Promise.all([
     supabase
       .from('pickup_verification_photos')
-      .select('id, photo_type, storage_path, uploaded_at')
+      .select('id, photo_type, storage_path, uploaded_at, original_sha256')
       .eq('verification_id', pv.id)
       .order('uploaded_at', { ascending: true }),
     supabase
@@ -33,6 +34,7 @@ export async function finalizeRecord(supabase, pv) {
       .eq('verification_id', pv.id)
       .order('attempted_at', { ascending: true }),
     vettingLogQuery,
+    fetchSettings(pv.tenant_slug),
   ]);
 
   const photos = photosResult.data ?? [];
@@ -63,6 +65,7 @@ export async function finalizeRecord(supabase, pv) {
     vettingSnapshot,
     recordId: pv.id,
     generatedAt,
+    timezone: settings.timezone,
   });
 
   // Composite hash: PDF + vetting cert fingerprint

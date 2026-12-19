@@ -449,7 +449,7 @@ export default function App() {
           <Route path="/monitoring"   element={<Monitoring hasSw={hasSw} />} />
           <Route path="/certificates" element={<Certificates />} />
           <Route path="/used-carriers" element={<UsedCarriers />} />
-          <Route path="/pickup"       element={<Pickup />} />
+          <Route path="/pickup"       element={<Pickup settings={settings} />} />
           <Route path="/settings"     element={<Settings settings={settings} onSave={setSettings} />} />
           <Route path="/admin"        element={user.isAdmin ? <Admin /> : <Navigate to="/vetting" replace />} />
           <Route path="*"             element={<Navigate to="/vetting" replace />} />
