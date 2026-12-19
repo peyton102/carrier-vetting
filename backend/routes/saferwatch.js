@@ -13,6 +13,7 @@ import express       from 'express';
 import { XMLParser } from 'fast-xml-parser';
 import { createClient } from '@supabase/supabase-js';
 import { decrypt } from '../lib/encryption.js';
+import { normalizeSwAuthority } from '../lib/authority.js';
 
 function getSupabase() {
   return createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
@@ -73,22 +74,7 @@ function swLookupUrl(identifier, type, serviceKey, customerKey) {
   return `${SW_BASE}?${p}`;
 }
 
-// Normalize SW authority strings → vetting form values.
-// Must check BOTH common and contract authority — a carrier can be legally
-// authorized under contract authority even when common authority is None/Inactive.
-function normalizeAuthority(commonAuth, contractAuth, revocation) {
-  if ((revocation || '').toLowerCase() === 'yes') return 'Revocation Pending';
-  const c = (commonAuth   || '').toLowerCase().trim();
-  const k = (contractAuth || '').toLowerCase().trim();
-  if (c === 'active')   return 'Active-Common';
-  if (k === 'active')   return 'Active-Contract';
-  // Only mark Inactive when we have a definitive inactive/none on both sides.
-  // If both are blank (SW didn't return authority data), return '' so FMCSA value is preserved.
-  if ((c === 'inactive' || c === 'none') && (k === 'inactive' || k === 'none' || k === '')) return 'Inactive';
-  if ((k === 'inactive' || k === 'none') && (c === 'inactive' || c === 'none' || c === '')) return 'Inactive';
-  if (c === '' && k === '') return '';  // unknown — don't overwrite FMCSA value
-  return '';
-}
+// normalizeAuthority → imported as normalizeSwAuthority from ../lib/authority.js
 
 // Normalize SW safety rating strings → vetting form values.
 // Handles full words, single-letter FMCSA codes, and case variations.
@@ -310,7 +296,7 @@ export async function swLookup(identifier, lookupType, tenantSlug) {
 
   const swFields = {
     carrierName: str(identity.legalName),
-    authorityStatus:    normalizeAuthority(str(authority.commonAuthority), str(authority.contractAuthority), str(authority.commonAuthorityRevocation)),
+    authorityStatus:    normalizeSwAuthority(str(authority.commonAuthority), str(authority.contractAuthority), str(authority.commonAuthorityRevocation)),
     authorityGrantDate: normalizeDate(str(authority.authGrantDate)),
     safetyRating: normalizeSafetyRating(str(safety.rating)),
     unsafeDrivingBasic:      drvSufficientBasic ? str(safety.unsafeDrvPCT) : '',

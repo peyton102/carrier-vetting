@@ -21,6 +21,7 @@ import { generateVettingPDF } from '../../lib/pdf_generator.js';
 import { rowToCfg } from '../../lib/settings.js';
 import { buildSmsOverlay } from '../../lib/sms.js';
 import { buildCarrierSnapshot, filterAlertableReasons, categorizeReason } from '../../lib/monitor.js';
+import { normalizeAuthorityStatus, isContractOnly } from '../../lib/authority.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURES  = join(__dirname, 'fixtures');
@@ -988,16 +989,6 @@ export default async function goldenTests() {
     const c = carrier?.content?.carrier || carrier?.content || carrier;
     if (!c) return null;
 
-    function normAuth(cr) {
-      if ((cr.allowedToOperate || '').toUpperCase() === 'N') return 'Not Authorized';
-      const com = (cr.commonAuthorityStatus || '').toUpperCase();
-      const con = (cr.contractAuthorityStatus || '').toUpperCase();
-      if (com === 'R' || con === 'R') return 'Revocation Pending';
-      if (com === 'A') return 'Active-Common';
-      if (con === 'A') return 'Active-Contract';
-      if (com === 'S' || con === 'S') return 'Suspended';
-      return 'Inactive';
-    }
     function normRating(raw) {
       if (!raw) return 'None/Unrated';
       const r = raw.trim();
@@ -1009,7 +1000,8 @@ export default async function goldenTests() {
 
     return {
       carrierName:          c.legalName || '',
-      authorityStatus:      normAuth(c),
+      authorityStatus:      normalizeAuthorityStatus(c),
+      contractOnlyAuthority: isContractOnly(c),
       safetyRating:         normRating(c.safetyRating),
       powerUnits:           c.totalPowerUnits != null ? String(c.totalPowerUnits) : '',
       inspections24mo:      c.vehicleInsp != null ? String(c.vehicleInsp) : '',
@@ -1019,7 +1011,7 @@ export default async function goldenTests() {
       nationalAvgTruckOos:  c.vehicleOosRateNationalAverage != null ? String(c.vehicleOosRateNationalAverage) : '',
       nationalAvgDriverOos: c.driverOosRateNationalAverage != null ? String(c.driverOosRateNationalAverage) : '',
       activeFederalOOS:     !!c.outOfServiceDate,
-      hasBrokerAuthority:   (c.brokerAuthorityStatus || '').toUpperCase() === 'A',
+      hasBrokerAuthority:   ['A', 'R'].includes((c.brokerAuthorityStatus || '').toUpperCase()),
       fmcsaPhone:           c.telephone || c.mcsPhone || c.phone || '',
       fmcsaLiabilityOnFile:    c.bipdInsuranceOnFile != null ? parseFloat(c.bipdInsuranceOnFile) * 1000 : null,
       fmcsaLiabilityRequired:  c.bipdRequiredAmount != null ? parseFloat(c.bipdRequiredAmount) * 1000 : null,

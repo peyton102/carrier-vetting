@@ -37,7 +37,7 @@ export const SCALAR_AUTO_FIELDS = new Set([
   'mcs150Mileage', 'mcs150MileageYear',
   'inspections24mo', 'truckOosPct', 'driverOosPct',
   'nationalAvgTruckOos', 'nationalAvgDriverOos', 'nationalAvgOosAsOf',
-  'fmcsaPhone', 'hasBrokerAuthority', 'saferSnapshotDate',
+  'fmcsaPhone', 'hasBrokerAuthority', 'contractOnlyAuthority', 'saferSnapshotDate',
   'activeFederalOOS',
   // SaferWatch
   'unsafeDrivingBasic', 'hosBasic', 'vehicleMaintenanceBasic', 'driverFitnessBasic',
@@ -129,6 +129,9 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
     }
     if (autoFilled.hasBrokerAuthority === undefined) {
       setScalar('hasBrokerAuthority', fmcsa.hasBrokerAuthority ?? false, 'fmcsa', 'FMCSA');
+    }
+    if (autoFilled.contractOnlyAuthority === undefined) {
+      setScalar('contractOnlyAuthority', fmcsa.contractOnlyAuthority ?? false, 'fmcsa', 'FMCSA');
     }
     // crashes24mo is { count, fatal, injury, tow, items } — setScalar would stringify it to
     // "[object Object]". Store in serverFields so applyToSubmission applies the object verbatim.
@@ -568,7 +571,7 @@ const _STRICT_LOWER = new Set([
 const _STRICT_WORSE_RATING = new Set(['safetyRating']);
 // true is stricter than false/null (violation or risk flag present)
 const _STRICT_TRUE = new Set([
-  'activeFederalOOS', 'hasBrokerAuthority', 'bipdCancelPending', 'pendingInsuranceCancellation',
+  'activeFederalOOS', 'hasBrokerAuthority', 'contractOnlyAuthority', 'bipdCancelPending', 'pendingInsuranceCancellation',
   'drugAlcoholViolation',
 ]);
 // Earlier date = stricter (expires / lapses sooner)
@@ -653,7 +656,7 @@ export function applyToSubmission(savedLookup, browserBody) {
   // Apply scalar auto-filled fields (server always wins)
   for (const [field, { value }] of Object.entries(autoFilled)) {
     // Convert string back to native type for boolean fields
-    if (['activeFederalOOS', 'hasBrokerAuthority', 'bipdCancelPending', 'bipdCancelLapsed',
+    if (['activeFederalOOS', 'hasBrokerAuthority', 'contractOnlyAuthority', 'bipdCancelPending', 'bipdCancelLapsed',
          'pendingInsuranceCancellation', 'fmcsaChameleonNotReviewed',
          'fmcsaEmailNotReviewed', 'fmcsaChameleonTimedOut', 'fmcsaEnforcementStale',
          'drugAlcoholViolation'].includes(field)) {

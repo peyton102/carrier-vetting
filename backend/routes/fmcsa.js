@@ -8,6 +8,7 @@ import express from 'express';
 import { createClient } from '@supabase/supabase-js';
 import { SOCRATA_BASE, socrataHeaders } from '../lib/socrata.js';
 import { fetchSaferCached } from '../lib/safer_cache.js';
+import { normalizeAuthorityStatus, isContractOnly } from '../lib/authority.js';
 
 const router           = express.Router();
 const BASE             = 'https://mobile.fmcsa.dot.gov/qc/services';
@@ -38,18 +39,7 @@ function fmcsaUrl(path, webKey) {
   return `${BASE}${path}?webKey=${encodeURIComponent(webKey)}`;
 }
 
-// allowedToOperate: Y=carrier may operate, N=not permitted
-// *AuthorityStatus codes: A=Active, I=Inactive/Revoked, R=Revocation Pending
-function normalizeAuthorityStatus(c) {
-  if ((c.allowedToOperate || '').toUpperCase() === 'N') return 'Not Authorized';
-  const common   = (c.commonAuthorityStatus   || '').toUpperCase();
-  const contract = (c.contractAuthorityStatus || '').toUpperCase();
-  if (common === 'R' || contract === 'R') return 'Revocation Pending';
-  if (common   === 'A') return 'Active-Common';
-  if (contract === 'A') return 'Active-Contract';
-  if (common   === 'S' || contract === 'S') return 'Suspended';
-  return 'Inactive';
-}
+// normalizeAuthorityStatus and isContractOnly imported from ../lib/authority.js
 
 function normalizeSafetyRating(raw) {
   if (!raw) return 'None/Unrated';
@@ -162,7 +152,8 @@ function buildPayload(c, dot, docketJson, authorityGrantDate, saferData = {}, so
     nationalAvgDriverOos: natDriverOos,
     nationalAvgOosAsOf:   saferOos?.asOf || '',
     fmcsaPhone:           saferPhone,   // parsed from SAFER HTML — QCMobile JSON has no phone field
-    hasBrokerAuthority:   ['A', 'R'].includes((c.brokerAuthorityStatus || '').toUpperCase()),
+    hasBrokerAuthority:      ['A', 'R'].includes((c.brokerAuthorityStatus || '').toUpperCase()),
+    contractOnlyAuthority:   isContractOnly(c),
     saferSnapshotDate:    saferSnapshotDate || '',
     // FMCSA QCMobile insurance — live from carrier record
     fmcsaLiabilityOnFile:    bipdOnFile,         // dollars (null if unknown)
@@ -184,6 +175,7 @@ function buildPayload(c, dot, docketJson, authorityGrantDate, saferData = {}, so
   // evaluated from FMCSA data so the PDF certificate can show the source tag even when false.
   if (!filledFields.includes('activeFederalOOS')) filledFields.push('activeFederalOOS');
   if (!filledFields.includes('hasBrokerAuthority')) filledFields.push('hasBrokerAuthority');
+  if (!filledFields.includes('contractOnlyAuthority')) filledFields.push('contractOnlyAuthority');
   // FMCSA insurance fields — always include so cert always shows them
   for (const f of ['fmcsaLiabilityOnFile', 'fmcsaLiabilityRequired', 'fmcsaLiabilityIsRequired',
                     'fmcsaCargoOnFile', 'fmcsaCargoIsRequired']) {

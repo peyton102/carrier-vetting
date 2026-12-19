@@ -108,6 +108,7 @@ const CLEAN = {
   contactPhone:              '5551234567',
   contactEmail:              'dispatch@testcarrier.com',
   hasBrokerAuthority:        false,
+  contractOnlyAuthority:     false,
   activeFederalOOS:          false,
   bipdCancelLapsed:          false,
   bipdCancelPending:         null,
@@ -368,9 +369,9 @@ export async function runAll() {
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));
 
-  // 11c. Contract-only authority → REJECT (default)
+  // 11c. Contract-only authority → REJECT (default) — uses raw boolean, not label
   results.push(await t('contract-only authority → REJECT (default)', async () => {
-    const d = { ...CLEAN, authorityStatus: 'Active-Contract' };
+    const d = { ...CLEAN, contractOnlyAuthority: true, authorityStatus: 'Active-Contract' };
     const r = runVettingRules(d, CFG);
     assert(r.verdict === 'REJECT', `want REJECT, got ${r.verdict}`);
     assert(r.reasons.some(s => /contract authority only/i.test(s)),
@@ -381,9 +382,31 @@ export async function runAll() {
 
   // 11d. Contract-only authority → HOLD when configured
   results.push(await t('contract-only authority → HOLD when configured', async () => {
-    const d = { ...CLEAN, authorityStatus: 'Active-Contract' };
+    const d = { ...CLEAN, contractOnlyAuthority: true, authorityStatus: 'Active-Contract' };
     const r = runVettingRules(d, { ...CFG, contractOnlyAction: 'hold' });
     assert(r.verdict === 'HOLD', `want HOLD, got ${r.verdict}`);
+    assert(r.reasons.some(s => /contract authority only/i.test(s)),
+      `contract-only reason not found: ${r.reasons.join('; ')}`);
+    const pdfErr = await checkPdf(d, r);
+    assert(!pdfErr, `PDF: ${pdfErr}`);
+  }));
+
+  // 11e. Contract-only: common=I + contract=R (Revocation Pending label) → still REJECT
+  results.push(await t('contract-only: common=I contract=R → REJECT', async () => {
+    const d = { ...CLEAN, contractOnlyAuthority: true, authorityStatus: 'Revocation Pending' };
+    const r = runVettingRules(d, CFG);
+    assert(r.verdict === 'REJECT', `want REJECT, got ${r.verdict}`);
+    assert(r.reasons.some(s => /contract authority only/i.test(s)),
+      `contract-only reason not found: ${r.reasons.join('; ')}`);
+    const pdfErr = await checkPdf(d, r);
+    assert(!pdfErr, `PDF: ${pdfErr}`);
+  }));
+
+  // 11f. Contract-only: common=N + contract=R (Revocation Pending label) → still REJECT
+  results.push(await t('contract-only: common=N contract=R → REJECT', async () => {
+    const d = { ...CLEAN, contractOnlyAuthority: true, authorityStatus: 'Revocation Pending' };
+    const r = runVettingRules(d, CFG);
+    assert(r.verdict === 'REJECT', `want REJECT, got ${r.verdict}`);
     assert(r.reasons.some(s => /contract authority only/i.test(s)),
       `contract-only reason not found: ${r.reasons.join('; ')}`);
     const pdfErr = await checkPdf(d, r);
@@ -2986,9 +3009,9 @@ export async function runAll() {
   // NF8c2. Authority precedence: FMCSA "Active-Contract" must NOT be overridden by SW "Active-Common"
   results.push(await t('mergeResults: FMCSA Active-Contract preserved when SW says Active-Common', () => {
     const fmcsa = {
-      filledFields: ['carrierName', 'authorityStatus', 'activeFederalOOS', 'hasBrokerAuthority'],
+      filledFields: ['carrierName', 'authorityStatus', 'activeFederalOOS', 'hasBrokerAuthority', 'contractOnlyAuthority'],
       carrierName: 'Contract Only Carrier', authorityStatus: 'Active-Contract',
-      activeFederalOOS: false, hasBrokerAuthority: false,
+      activeFederalOOS: false, hasBrokerAuthority: false, contractOnlyAuthority: true,
       saferData: null, saferSnapshotDate: null,
     };
     const sw = { ok: true, filledFields: ['authorityStatus'], authorityStatus: 'Active-Common' };
@@ -3369,7 +3392,7 @@ export async function runAll() {
 
     // Build carrier data from merge (same as golden pipeline)
     const BOOL_FIELDS = new Set([
-      'activeFederalOOS', 'hasBrokerAuthority', 'bipdCancelPending', 'bipdCancelLapsed',
+      'activeFederalOOS', 'hasBrokerAuthority', 'contractOnlyAuthority', 'bipdCancelPending', 'bipdCancelLapsed',
       'pendingInsuranceCancellation', 'drugAlcoholViolation',
     ]);
     const browserData = {};
@@ -3445,7 +3468,7 @@ export async function runAll() {
       `grant date must be FMCSA, got ${autoFilled.authorityGrantDate?.value}`);
 
     const BOOL_FIELDS = new Set([
-      'activeFederalOOS', 'hasBrokerAuthority', 'bipdCancelPending', 'bipdCancelLapsed',
+      'activeFederalOOS', 'hasBrokerAuthority', 'contractOnlyAuthority', 'bipdCancelPending', 'bipdCancelLapsed',
       'pendingInsuranceCancellation', 'drugAlcoholViolation',
     ]);
     const browserData = {};

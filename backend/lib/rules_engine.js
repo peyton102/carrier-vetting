@@ -614,8 +614,8 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
     yellow.push('Cannot verify identity: no phone number found on FMCSA record for this DOT — confirm carrier identity manually before booking');
   }
 
-  // Contract-only authority — no active common authority
-  if (status === 'active-contract') {
+  // Contract-only authority — no active common authority (checked via raw codes, not label)
+  if (d.contractOnlyAuthority) {
     const msg = 'Carrier has contract authority only, no active common authority. Common authority required.';
     if (cfg.contractOnlyAction === 'reject') {
       red.push(msg);

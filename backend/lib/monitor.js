@@ -13,6 +13,7 @@ import { decrypt }         from './encryption.js';
 import { runVettingRules } from './rules_engine.js';
 import { fetchInsuranceHistory } from '../routes/insurance.js';
 import { fetchSocrataGrantDate } from '../routes/fmcsa.js';
+import { normalizeAuthorityStatus, isContractOnly } from './authority.js';
 import { buildSmsOverlay, applySmsToSnapshot } from './sms.js';
 import { fetchSaferCached } from './safer_cache.js';
 import { SOCRATA_BASE, socrataFetch } from './socrata.js';
@@ -139,16 +140,7 @@ function fmcsaUrl(path, webKey) {
   return `${FMCSA_BASE}${path}?webKey=${encodeURIComponent(webKey)}&type=json`;
 }
 
-function normalizeFMCSAAuthority(c) {
-  if ((c.allowedToOperate || '').toUpperCase() === 'N') return 'Not Authorized';
-  const common   = (c.commonAuthorityStatus   || '').toUpperCase();
-  const contract = (c.contractAuthorityStatus || '').toUpperCase();
-  if (common === 'R' || contract === 'R') return 'Revocation Pending';
-  if (common   === 'A') return 'Active-Common';
-  if (contract === 'A') return 'Active-Contract';
-  if (common   === 'S' || contract === 'S') return 'Suspended';
-  return 'Inactive';
-}
+// normalizeAuthorityStatus and isContractOnly imported from ./authority.js
 
 function normalizeFMCSARating(raw) {
   if (!raw) return 'None/Unrated';
@@ -172,7 +164,8 @@ async function fetchFMCSASnapshot(dot, webKey) {
 
   return {
     carrierName:          c.legalName || '',
-    authorityStatus:      normalizeFMCSAAuthority(c),
+    authorityStatus:      normalizeAuthorityStatus(c),
+    contractOnlyAuthority: isContractOnly(c),
     safetyRating:         normalizeFMCSARating(c.safetyRating),
     powerUnits:           c.totalPowerUnits != null ? String(c.totalPowerUnits) : '',
     inspections24mo:      c.vehicleInsp    != null ? String(c.vehicleInsp)      : '',
@@ -343,6 +336,7 @@ export async function buildCarrierSnapshot(dot, fmcsa, sw, pending = {}, supabas
     nationalAvgDriverOos:      fmcsa.nationalAvgDriverOos,
     activeFederalOOS:          fmcsa.activeFederalOOS,
     hasBrokerAuthority:        fmcsa.hasBrokerAuthority ?? null,
+    contractOnlyAuthority:     fmcsa.contractOnlyAuthority ?? false,
     fmcsaPhone:                fmcsa.fmcsaPhone ?? '',
     // Drug/alcohol is checked at booking only — never set to false in monitoring
     drugAlcoholViolation:      null,

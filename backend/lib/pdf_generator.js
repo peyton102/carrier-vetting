@@ -1176,7 +1176,7 @@ const _STRICT_DIRECTION_FIELDS = new Set([
   'driverFitnessBasic', 'crashIndicatorBasic', 'vehicleDriverObservedBasic', 'hazmatBasic',
   'autoLiability', 'cargoInsurance', 'inspections24mo',
   'safetyRating', 'authorityStatus',
-  'activeFederalOOS', 'hasBrokerAuthority', 'bipdCancelPending',
+  'activeFederalOOS', 'hasBrokerAuthority', 'contractOnlyAuthority', 'bipdCancelPending',
   'pendingInsuranceCancellation', 'drugAlcoholViolation',
   'autoLiabilityExpiration', 'cargoExpiration', 'authorityGrantDate',
 ]);
@@ -1250,6 +1250,7 @@ const FIELD_LABELS = {
   cargoExpiration:           'cargo expiry',
   activeFederalOOS:          'federal OOS flag',
   hasBrokerAuthority:        'broker authority',
+  contractOnlyAuthority:     'contract-only authority',
   fmcsaPhone:                'FMCSA phone',
   crashes24mo:               'crash data',
   drugAlcoholViolation:      'drug/alcohol violation',
