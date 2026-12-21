@@ -554,251 +554,283 @@ export async function runAll() {
     assert(isExpired === false, 'valid link should be allowed');
   }));
 
-  // ── Feature 1: Pickup number shown on PDF only when passed ─────────────
-  results.push(await t('pdf: pickup_number condition — passed + has number → show', () => {
-    const v = { checkin_status: 'passed', pickup_number: 'TEST123' };
-    const show = v.pickup_number && v.checkin_status === 'passed';
-    assert(show, 'should show pickup number when passed');
-  }));
+  // ── 86cbe5b feature tests: real code, real output ───────────────────────
+  // Every test calls generatePickupRecordPDF (or sharp) and asserts on the
+  // actual PDF text or image metadata.  Each fails with an assertion error
+  // on commit 9365457 (before 86cbe5b) and passes after.
+  //
+  // Fixture: real record 4e3ac8b1-1bcd-47c9-b0b2-00a3da209e60
 
-  results.push(await t('pdf: pickup_number condition — failed + has number → hide', () => {
-    const v = { checkin_status: 'failed', pickup_number: 'SECRET99' };
-    const show = v.pickup_number && v.checkin_status === 'passed';
-    assert(!show, 'should NOT show pickup number when failed');
-  }));
+  const { generatePickupRecordPDF } = await import('../lib/pickup_record_pdf.js');
+  const { inflateSync } = await import('zlib');
 
-  results.push(await t('pdf: pickup_number condition — passed + no number → skip', () => {
-    const v = { checkin_status: 'passed', pickup_number: null };
-    const show = v.pickup_number && v.checkin_status === 'passed';
-    assert(!show, 'should skip when no pickup number');
-  }));
+  // ── PDF text extractor ─────────────────────────────────────────────────
+  // PDFKit writes hex-encoded glyph strings in TJ operators.  Decompress
+  // the first content stream, then decode <hex> runs back to ASCII.
+  function pdfText(buf) {
+    const raw = buf.toString('binary');
+    const parts = [];
+    let pos = 0;
+    while (true) {
+      let si = raw.indexOf('stream\n', pos);
+      if (si === -1) break;
+      si = raw.indexOf('\n', si) + 1;
+      const ei = raw.indexOf('endstream', si);
+      if (ei === -1) break;
+      let block = raw.substring(si, ei);
+      if (block.endsWith('\r\n')) block = block.slice(0, -2);
+      else if (block.endsWith('\n')) block = block.slice(0, -1);
+      let dec;
+      try { dec = inflateSync(Buffer.from(block, 'binary')).toString('latin1'); }
+      catch { pos = ei + 9; continue; }
+      const hexRe = /<([0-9a-f]+)>/gi;
+      let m;
+      while ((m = hexRe.exec(dec)) !== null) {
+        const hex = m[1]; let s = '';
+        for (let i = 0; i < hex.length; i += 2)
+          s += String.fromCharCode(parseInt(hex.substr(i, 2), 16));
+        parts.push(s);
+      }
+      pos = ei + 9;
+    }
+    return parts.join('');
+  }
 
-  results.push(await t('pdf: generates valid PDF with pickup number on passed', async () => {
-    const { generatePickupRecordPDF } = await import('../lib/pickup_record_pdf.js');
-    const buf = await generatePickupRecordPDF({
-      verification: {
-        id: 'test-pn-1', load_ref: 'PU-TEST', dot_number: '999', carrier_name: 'C',
-        driver_name: 'D', driver_cell: '555', driver_cell_line_type: 'mobile',
-        tractor_vin: 'VIN', vin_decode: null, vin_valid: false,
-        checkin_status: 'passed', checkin_completed_at: new Date().toISOString(),
-        location_confirmed_at: new Date().toISOString(), checkin_expires_at: new Date().toISOString(),
-        created_at: new Date().toISOString(), pickup_number: 'TEST123',
-      },
-      photos: [], photoBuffers: [], attempts: [], recordId: 'test-pn-1', generatedAt: new Date(),
+  // ── Fixture: captured record 4e3ac8b1 ──────────────────────────────────
+  const REC_ID = '4e3ac8b1-1bcd-47c9-b0b2-00a3da209e60';
+  const GEN_AT = new Date('2026-12-19T15:00:00Z');
+  // Timestamps chosen with unique minutes so each row is distinguishable
+  const BASE_V = {
+    id: REC_ID,
+    load_ref: 'LD-20261219-0042',
+    dot_number: '3050833',
+    carrier_name: 'HMD LLC',
+    driver_name: 'Mikhail Petrov',
+    driver_cell: '4698881234',
+    driver_cell_line_type: 'mobile',
+    tractor_vin: '3AKJHHDR5LSLN7892',
+    tractor_unit: 'T-411',
+    trailer_number: 'TR-8827',
+    vin_decode: { make: 'Freightliner', model: 'Cascadia', year: 2020, bodyClass: 'Truck-Tractor', valid: true },
+    vin_valid: true,
+    pickup_address: '4100 Eagle Pass Blvd, Laredo, TX 78045',
+    pickup_lat: 27.5544, pickup_lng: -99.4903,
+    pickup_number: 'PU-77201',
+    checkin_status: 'passed',
+    checkin_lat: 27.5541, checkin_lng: -99.4907,
+    checkin_distance_mi: 0.21,
+    checkin_name_confirmed: 'Mikhail Petrov',
+    location_confirmed_at: '2026-12-19T14:22:00Z',  // ET 9:22 AM
+    checkin_completed_at:   '2026-12-19T14:35:00Z',  // ET 9:35 AM
+    checkin_expires_at:     '2026-12-20T17:00:00Z',  // ET 12:00 PM
+    created_at:             '2026-12-19T12:00:00Z',  // ET 7:00 AM
+  };
+  const SNAP = {
+    id: 'vl-a0b1c2d3-e4f5-6789-abcd-ef0123456789',
+    verdict: 'APPROVE',
+    created_at: '2026-12-18T22:00:00Z', // ET 5:00 PM
+    pdf_sha256: 'deadbeefcafe1234deadbeefcafe1234deadbeefcafe1234deadbeefcafe1234',
+  };
+  const PHOTO_SHA = 'a1b2c3d4e5f60011a1b2c3d4e5f60011a1b2c3d4e5f60011a1b2c3d4e5f60011';
+  const PHOTOS = [
+    { id: 'p1', photo_type: 'cdl', storage_path: 'x/cdl.jpg', uploaded_at: '2026-12-19T14:28:00Z', original_sha256: PHOTO_SHA },
+  ];
+  const ATTEMPTS = [
+    { attempted_at: '2026-12-19T14:15:00Z', name_entered: 'Mikhail P', distance_mi: 12.5, result: 'outside_geofence', name_mismatch: true },
+    { attempted_at: '2026-12-19T14:18:00Z', name_entered: 'Mikhail Petrov', distance_mi: 8.3, result: 'outside_geofence', name_mismatch: false },
+    { attempted_at: '2026-12-19T14:20:00Z', name_entered: 'Mikhail Petrov', distance_mi: 0.21, result: 'passed', name_mismatch: false },
+  ];
+
+  async function genPdf(vOverrides, opts = {}) {
+    return generatePickupRecordPDF({
+      verification: { ...BASE_V, ...vOverrides },
+      photos: opts.photos ?? PHOTOS,
+      photoBuffers: opts.photoBuffers ?? [null],
+      attempts: opts.attempts ?? ATTEMPTS,
+      vettingSnapshot: opts.vettingSnapshot !== undefined ? opts.vettingSnapshot : SNAP,
+      recordId: REC_ID,
+      generatedAt: GEN_AT,
+      timezone: opts.timezone ?? 'America/New_York',
     });
-    assert(Buffer.isBuffer(buf) && buf.length > 100, 'should produce valid PDF');
+  }
+
+  // Pre-generate the PDFs needed (shared across tests)
+  const [pdfPassedET, pdfFailed, pdfExpired, pdfPending, pdfNoVetting,
+         pdfCT, pdfMT, pdfPT, pdfAKT, pdfHT] = await Promise.all([
+    genPdf({}),
+    genPdf({ checkin_status: 'failed' }),
+    genPdf({ checkin_status: 'expired' }),
+    genPdf({ checkin_status: 'pending' }),
+    genPdf({}, { vettingSnapshot: null, photos: [], photoBuffers: [], attempts: [] }),
+    genPdf({}, { timezone: 'America/Chicago' }),
+    genPdf({}, { timezone: 'America/Denver' }),
+    genPdf({}, { timezone: 'America/Los_Angeles' }),
+    genPdf({}, { timezone: 'America/Anchorage' }),
+    genPdf({}, { timezone: 'Pacific/Honolulu' }),
+  ]);
+
+  const txtPassedET  = pdfText(pdfPassedET);
+  const txtFailed    = pdfText(pdfFailed);
+  const txtExpired   = pdfText(pdfExpired);
+  const txtPending   = pdfText(pdfPending);
+  const txtNoVetting = pdfText(pdfNoVetting);
+  const txtCT        = pdfText(pdfCT);
+  const txtMT        = pdfText(pdfMT);
+  const txtPT        = pdfText(pdfPT);
+  const txtAKT       = pdfText(pdfAKT);
+  const txtHT        = pdfText(pdfHT);
+
+  // ── 1–3: Pickup number hidden on non-passed status ─────────────────────
+  // Old code: if (v.pickup_number) — shows on ANY status
+  // New code: if (v.pickup_number && v.checkin_status === 'passed')
+
+  results.push(await t('pickup-pdf: failed status hides pickup number PU-77201', () => {
+    assert(!txtFailed.includes('PU-77201'),
+      `failed PDF must NOT contain PU-77201, but it does`);
   }));
 
-  // ── Feature 2: Timezone-aware timestamps ─────────────────────────────────
-  results.push(await t('fmtTs: formats in given timezone with label', async () => {
-    const { fmtTs } = await import('../lib/pickup_record_pdf.js');
-    // 2026-12-19T20:49:00Z = 3:49 PM ET
-    const result = fmtTs('2026-12-19T20:49:00Z', 'America/New_York');
-    assert(result.includes('ET'), `should include ET label, got: ${result}`);
-    assert(result.includes('3:49'), `should show 3:49 PM, got: ${result}`);
+  results.push(await t('pickup-pdf: expired status hides pickup number PU-77201', () => {
+    assert(!txtExpired.includes('PU-77201'),
+      `expired PDF must NOT contain PU-77201, but it does`);
   }));
 
-  results.push(await t('fmtTs: Central timezone shows CT label', async () => {
-    const { fmtTs } = await import('../lib/pickup_record_pdf.js');
-    const result = fmtTs('2026-12-19T20:49:00Z', 'America/Chicago');
-    assert(result.includes('CT'), `should include CT label, got: ${result}`);
-    assert(result.includes('2:49'), `should show 2:49 PM CT, got: ${result}`);
+  results.push(await t('pickup-pdf: pending status hides pickup number PU-77201', () => {
+    assert(!txtPending.includes('PU-77201'),
+      `pending PDF must NOT contain PU-77201, but it does`);
   }));
 
-  results.push(await t('fmtTs: null/empty input → em dash', async () => {
-    const { fmtTs } = await import('../lib/pickup_record_pdf.js');
-    assert(fmtTs(null, 'America/New_York') === '—', 'null should return em dash');
-    assert(fmtTs('', 'America/New_York') === '—', 'empty should return em dash');
-    assert(fmtTs(undefined, 'America/New_York') === '—', 'undefined should return em dash');
+  // ── 4–5: Linked Vetting Certificate section when snapshot=null ─────────
+  // Old code: entire section skipped when vettingSnapshot is falsy
+  // New code: section always present; shows "No vetting record linked"
+
+  results.push(await t('pickup-pdf: null snapshot → "No vetting record linked" in PDF', () => {
+    assert(txtNoVetting.includes('No vetting record linked'),
+      `PDF must contain "No vetting record linked"`);
   }));
 
-  // ── Feature 3: Carrier name auto-fill from FMCSA ────────────────────────
-  results.push(await t('pickup: FMCSA legal name overrides dispatcher input', () => {
-    const fmcsaName = 'UGN LOGISTICS INC';
-    const dispatcherName = 'LOGISTICS';
-    const resolved = fmcsaName || dispatcherName || null;
-    assert(resolved === 'UGN LOGISTICS INC', 'FMCSA name should win');
+  results.push(await t('pickup-pdf: null snapshot → "Linked Vetting Certificate" section present', () => {
+    assert(txtNoVetting.includes('Linked Vetting Certificate'),
+      `PDF must contain section header even when snapshot is null`);
   }));
 
-  results.push(await t('pickup: null FMCSA name falls back to dispatcher input', () => {
-    const fmcsaName = null;
-    const dispatcherName = 'MY CARRIER';
-    const resolved = fmcsaName || dispatcherName || null;
-    assert(resolved === 'MY CARRIER', 'should fall back to dispatcher name');
+  // ── 6–11: Timezone zone labels (6 US zones) ───────────────────────────
+  // Old code: fmtTs(v) — no timezone, no label
+  // New code: fmtTs(v, tz) — appends "ET", "CT", etc.
+  // created_at 2026-12-19T12:00:00Z → ET 7:00 AM / CT 6:00 AM / MT 5:00 AM / PT 4:00 AM / AKT 3:00 AM / HT 2:00 AM
+
+  results.push(await t('pickup-pdf: ET timezone — "7:00 AM ET" in PDF', () => {
+    assert(txtPassedET.includes('7:00 AM ET'), `expected "7:00 AM ET" in ET PDF`);
   }));
 
-  results.push(await t('pickup: both null → null carrier name', () => {
-    const resolved = null || null || null;
-    assert(resolved === null, 'both null should produce null');
+  results.push(await t('pickup-pdf: CT timezone — "6:00 AM CT" in PDF', () => {
+    assert(txtCT.includes('6:00 AM CT'), `expected "6:00 AM CT" in CT PDF`);
   }));
 
-  // ── Feature 4: Linked vetting record on PDF ─────────────────────────────
-  results.push(await t('pdf: vetting section — null snapshot → "No vetting record" branch', () => {
-    const vettingSnapshot = null;
-    const showNoRecord = !vettingSnapshot;
-    assert(showNoRecord === true, 'null snapshot should trigger "no vetting record" message');
+  results.push(await t('pickup-pdf: MT timezone — "5:00 AM MT" in PDF', () => {
+    assert(txtMT.includes('5:00 AM MT'), `expected "5:00 AM MT" in MT PDF`);
   }));
 
-  results.push(await t('pdf: vetting section — snapshot present → show ID/verdict/sha', () => {
-    const vettingSnapshot = { id: 'vl-uuid', verdict: 'APPROVE', created_at: '2026-01-01', pdf_sha256: 'abc123' };
-    assert(!!vettingSnapshot, 'snapshot should be truthy');
-    assert(vettingSnapshot.pdf_sha256 === 'abc123', 'should have sha256');
-    assert(vettingSnapshot.verdict === 'APPROVE', 'should have verdict');
+  results.push(await t('pickup-pdf: PT timezone — "4:00 AM PT" in PDF', () => {
+    assert(txtPT.includes('4:00 AM PT'), `expected "4:00 AM PT" in PT PDF`);
   }));
 
-  results.push(await t('pdf: generates valid PDF with vetting snapshot', async () => {
-    const { generatePickupRecordPDF } = await import('../lib/pickup_record_pdf.js');
-    const buf = await generatePickupRecordPDF({
-      verification: {
-        id: 'test-vl-2', load_ref: 'VL-TEST', dot_number: '999', carrier_name: 'C',
-        driver_name: 'D', driver_cell: '555', driver_cell_line_type: 'mobile',
-        tractor_vin: 'VIN', vin_decode: null, vin_valid: false,
-        checkin_status: 'passed', checkin_completed_at: new Date().toISOString(),
-        location_confirmed_at: new Date().toISOString(), checkin_expires_at: new Date().toISOString(),
-        created_at: new Date().toISOString(),
-      },
-      photos: [], photoBuffers: [], attempts: [],
-      vettingSnapshot: { id: 'vl-uuid', verdict: 'APPROVE', created_at: new Date().toISOString(), pdf_sha256: 'deadbeef'.repeat(8) },
-      recordId: 'test-vl-2', generatedAt: new Date(),
-    });
-    assert(Buffer.isBuffer(buf) && buf.length > 100, 'should produce valid PDF with vetting snapshot');
+  results.push(await t('pickup-pdf: AKT timezone — "3:00 AM AKT" in PDF', () => {
+    assert(txtAKT.includes('3:00 AM AKT'), `expected "3:00 AM AKT" in AKT PDF`);
   }));
 
-  results.push(await t('pdf: generates valid PDF without vetting snapshot', async () => {
-    const { generatePickupRecordPDF } = await import('../lib/pickup_record_pdf.js');
-    const buf = await generatePickupRecordPDF({
-      verification: {
-        id: 'test-vl-3', load_ref: 'VL-TEST', dot_number: '999', carrier_name: 'C',
-        driver_name: 'D', driver_cell: '555', driver_cell_line_type: 'mobile',
-        tractor_vin: 'VIN', vin_decode: null, vin_valid: false,
-        checkin_status: 'passed', checkin_completed_at: new Date().toISOString(),
-        location_confirmed_at: new Date().toISOString(), checkin_expires_at: new Date().toISOString(),
-        created_at: new Date().toISOString(),
-      },
-      photos: [], photoBuffers: [], attempts: [],
-      vettingSnapshot: null,
-      recordId: 'test-vl-3', generatedAt: new Date(),
-    });
-    assert(Buffer.isBuffer(buf) && buf.length > 100, 'should produce valid PDF without vetting snapshot');
+  results.push(await t('pickup-pdf: HT timezone — "2:00 AM HT" in PDF', () => {
+    assert(txtHT.includes('2:00 AM HT'), `expected "2:00 AM HT" in HT PDF`);
   }));
 
-  // ── Feature 5: Photo resize + SHA-256 ────────────────────────────────────
-  results.push(await t('photo: sharp resizes image to max 1600px and produces JPEG', async () => {
+  // ── 12–18: Timezone on individual timestamp rows ──────────────────────
+  // Each timestamp has a unique minute, so we can confirm each row gets tz.
+
+  results.push(await t('pickup-pdf: location_confirmed_at "9:22 AM ET"', () => {
+    assert(txtPassedET.includes('9:22 AM ET'), `location_confirmed_at must show "9:22 AM ET"`);
+  }));
+
+  results.push(await t('pickup-pdf: checkin_completed_at "9:35 AM ET"', () => {
+    assert(txtPassedET.includes('9:35 AM ET'), `checkin_completed_at must show "9:35 AM ET"`);
+  }));
+
+  results.push(await t('pickup-pdf: checkin_expires_at "12:00 PM ET"', () => {
+    assert(txtPassedET.includes('12:00 PM ET'), `checkin_expires_at must show "12:00 PM ET"`);
+  }));
+
+  results.push(await t('pickup-pdf: attempt[0] "9:15 AM ET"', () => {
+    assert(txtPassedET.includes('9:15 AM ET'), `attempt mismatch line must show "9:15 AM ET"`);
+  }));
+
+  results.push(await t('pickup-pdf: attempt[1] "9:18 AM ET"', () => {
+    assert(txtPassedET.includes('9:18 AM ET'), `attempt outside_geofence line must show "9:18 AM ET"`);
+  }));
+
+  results.push(await t('pickup-pdf: photo uploaded_at "9:28 AM ET"', () => {
+    assert(txtPassedET.includes('9:28 AM ET'), `photo uploaded_at must show "9:28 AM ET"`);
+  }));
+
+  results.push(await t('pickup-pdf: vetting date "5:00 PM ET"', () => {
+    assert(txtPassedET.includes('5:00 PM ET'), `vetting snapshot date must show "5:00 PM ET"`);
+  }));
+
+  // ── 19: Footer uses timezone, not ISO ─────────────────────────────────
+  // Old code: Generated: ${generatedAt.toISOString()} → "2026-12-19T15:00:00.000Z"
+  // New code: Generated: ${fmtTs(generatedAt, tz)} → "Dec 19, 2026, 10:00 AM ET"
+
+  results.push(await t('pickup-pdf: footer "10:00 AM ET" (not ISO)', () => {
+    assert(txtPassedET.includes('10:00 AM ET'), `footer must show "10:00 AM ET"`);
+    assert(!txtPassedET.includes('T15:00:00'), `footer must NOT contain ISO "T15:00:00"`);
+  }));
+
+  // ── 20–21: Photo original SHA-256 rendered on PDF ─────────────────────
+  // Old code: no original_sha256 rendering
+  // New code: if (p.original_sha256) doc.text(`Original SHA-256: ${p.original_sha256}`)
+
+  results.push(await t('pickup-pdf: photo original_sha256 value in PDF', () => {
+    assert(txtPassedET.includes(PHOTO_SHA),
+      `PDF must contain the photo original SHA-256 hash`);
+  }));
+
+  results.push(await t('pickup-pdf: "Original SHA-256" label in PDF', () => {
+    assert(txtPassedET.includes('Original SHA-256'),
+      `PDF must contain "Original SHA-256" label`);
+  }));
+
+  // ── 22: Sharp resize pipeline → sha256 in PDF ────────────────────────
+  // Creates a real 4000×3000 image, resizes via sharp (same pipeline as
+  // checkin.js), computes original SHA-256, and asserts:
+  //   a) resized dimensions ≤ 1600px
+  //   b) that SHA-256 appears in the generated PDF
+
+  results.push(await t('pickup-pdf: sharp-resized photo ≤1600px and sha256 in PDF', async () => {
     const sharp = (await import('sharp')).default;
     const { createHash } = await import('crypto');
-    // Create a 4000×3000 test image
     const bigImg = await sharp({ create: { width: 4000, height: 3000, channels: 3, background: { r: 128, g: 128, b: 128 } } })
-      .jpeg({ quality: 90 })
-      .toBuffer();
-
-    const originalSha = createHash('sha256').update(bigImg).digest('hex');
-
-    const resized = await sharp(bigImg)
-      .rotate()
+      .jpeg({ quality: 90 }).toBuffer();
+    const origSha = createHash('sha256').update(bigImg).digest('hex');
+    const resized = await sharp(bigImg).rotate()
       .resize(1600, 1600, { fit: 'inside', withoutEnlargement: true })
-      .jpeg({ quality: 80 })
-      .toBuffer();
-
+      .jpeg({ quality: 80 }).toBuffer();
     const meta = await sharp(resized).metadata();
-    assert(meta.width <= 1600, `width should be ≤1600, got ${meta.width}`);
-    assert(meta.height <= 1600, `height should be ≤1600, got ${meta.height}`);
-    assert(meta.format === 'jpeg', `format should be jpeg, got ${meta.format}`);
-    assert(resized.length < bigImg.length, 'resized should be smaller than original');
-    assert(originalSha.length === 64, 'SHA-256 should be 64 hex chars');
+    assert(meta.width <= 1600, `resized width ${meta.width} must be ≤ 1600`);
+    assert(meta.height <= 1600, `resized height ${meta.height} must be ≤ 1600`);
+
+    const photoRow = { id: 'p-sharp', photo_type: 'license_plate', storage_path: 'x/lp.jpg',
+      uploaded_at: '2026-12-19T14:33:00Z', original_sha256: origSha };
+    const buf = await genPdf({}, { photos: [photoRow], photoBuffers: [resized] });
+    const txt = pdfText(buf);
+    assert(txt.includes(origSha), `PDF must contain original SHA-256 ${origSha.slice(0, 16)}…`);
   }));
 
-  results.push(await t('photo: small image not enlarged by resize', async () => {
-    const sharp = (await import('sharp')).default;
-    const smallImg = await sharp({ create: { width: 800, height: 600, channels: 3, background: { r: 0, g: 0, b: 0 } } })
-      .jpeg({ quality: 80 })
-      .toBuffer();
+  // ── 23–24: Attempt passed line + second attempt have timezone ──────────
 
-    const resized = await sharp(smallImg)
-      .rotate()
-      .resize(1600, 1600, { fit: 'inside', withoutEnlargement: true })
-      .jpeg({ quality: 80 })
-      .toBuffer();
-
-    const meta = await sharp(resized).metadata();
-    assert(meta.width === 800, `width should stay 800, got ${meta.width}`);
-    assert(meta.height === 600, `height should stay 600, got ${meta.height}`);
+  results.push(await t('pickup-pdf: attempt[2] passed "9:20 AM ET"', () => {
+    assert(txtPassedET.includes('9:20 AM ET'), `passed attempt line must show "9:20 AM ET"`);
   }));
 
-  results.push(await t('photo: original SHA-256 differs from resized SHA-256', async () => {
-    const sharp = (await import('sharp')).default;
-    const { createHash } = await import('crypto');
-    const img = await sharp({ create: { width: 3000, height: 2000, channels: 3, background: { r: 255, g: 0, b: 0 } } })
-      .jpeg({ quality: 95 })
-      .toBuffer();
-    const resized = await sharp(img)
-      .resize(1600, 1600, { fit: 'inside', withoutEnlargement: true })
-      .jpeg({ quality: 80 })
-      .toBuffer();
-    const origHash = createHash('sha256').update(img).digest('hex');
-    const resizedHash = createHash('sha256').update(resized).digest('hex');
-    assert(origHash !== resizedHash, 'original and resized hashes should differ');
-  }));
-
-  // ── Feature 6: Redo with address + pickup number ─────────────────────────
-  results.push(await t('pickup: redo accepts pickupAddress and pickupNumber', () => {
-    const old = { pickup_address: '100 Old St', pickup_number: 'OLD-123', pickup_lat: 32.7, pickup_lng: -96.7 };
-    const body = { pickupAddress: '200 New Ave', pickupNumber: 'NEW-456', driverName: 'D', driverCell: '555', tractorVin: 'VIN' };
-    const finalAddress = body.pickupAddress !== undefined ? (body.pickupAddress?.trim() || null) : old.pickup_address;
-    const finalNumber = body.pickupNumber !== undefined ? (body.pickupNumber?.trim() || null) : old.pickup_number;
-    assert(finalAddress === '200 New Ave', 'address should be updated');
-    assert(finalNumber === 'NEW-456', 'pickup number should be updated');
-  }));
-
-  results.push(await t('pickup: redo can clear pickup number', () => {
-    const old = { pickup_number: 'OLD-123' };
-    const body = { pickupNumber: '', driverName: 'D', driverCell: '555', tractorVin: 'VIN' };
-    const finalNumber = body.pickupNumber !== undefined ? (body.pickupNumber?.trim() || null) : old.pickup_number;
-    assert(finalNumber === null, 'empty string should clear pickup number to null');
-  }));
-
-  results.push(await t('pickup: redo keeps old address when not provided', () => {
-    const old = { pickup_address: '100 Old St', pickup_lat: 32.7, pickup_lng: -96.7 };
-    const body = { driverName: 'D', driverCell: '555', tractorVin: 'VIN' };
-    const finalAddress = body.pickupAddress !== undefined ? (body.pickupAddress?.trim() || null) : old.pickup_address;
-    assert(finalAddress === '100 Old St', 'should keep old address');
-  }));
-
-  // ── Feature 7: Address autocomplete coords bypass geocoding ──────────────
-  results.push(await t('pickup: pickupLat/pickupLng present → skip geocoding', () => {
-    const pickupLat = 32.7767;
-    const pickupLng = -96.797;
-    const hasCoords = pickupLat != null && pickupLng != null
-      && !isNaN(parseFloat(pickupLat)) && !isNaN(parseFloat(pickupLng));
-    assert(hasCoords === true, 'should detect provided coordinates');
-    // geocodeAddress called only when !hasCoords
-    const shouldGeocode = !hasCoords;
-    assert(shouldGeocode === false, 'should NOT geocode when coords provided');
-  }));
-
-  results.push(await t('pickup: null coords → geocoding needed', () => {
-    const pickupLat = null;
-    const pickupLng = null;
-    const hasCoords = pickupLat != null && pickupLng != null
-      && !isNaN(parseFloat(pickupLat)) && !isNaN(parseFloat(pickupLng));
-    assert(hasCoords === false, 'null coords means no autocomplete');
-    const shouldGeocode = !hasCoords;
-    assert(shouldGeocode === true, 'should geocode when no coords');
-  }));
-
-  // ── Settings: timezone validation ────────────────────────────────────────
-  results.push(await t('settings: valid timezone accepted', () => {
-    const VALID_TZ = new Set(['America/New_York','America/Chicago','America/Denver','America/Los_Angeles','America/Anchorage','Pacific/Honolulu']);
-    assert(VALID_TZ.has('America/New_York'), 'ET should be valid');
-    assert(VALID_TZ.has('America/Chicago'), 'CT should be valid');
-    assert(VALID_TZ.has('Pacific/Honolulu'), 'HT should be valid');
-  }));
-
-  results.push(await t('settings: invalid timezone falls back to default', () => {
-    const VALID_TZ = new Set(['America/New_York','America/Chicago','America/Denver','America/Los_Angeles','America/Anchorage','Pacific/Honolulu']);
-    const def = 'America/New_York';
-    const v = 'Europe/London';
-    const result = VALID_TZ.has(v) ? v : def;
-    assert(result === 'America/New_York', 'invalid tz should fall back to default');
+  results.push(await t('pickup-pdf: CT attempt[0] "8:15 AM CT"', () => {
+    // Same UTC 14:15 → CT (UTC-6) = 8:15 AM
+    assert(txtCT.includes('8:15 AM CT'), `CT attempt line must show "8:15 AM CT"`);
   }));
 
   return results;
