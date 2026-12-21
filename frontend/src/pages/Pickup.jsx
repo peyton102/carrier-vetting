@@ -71,6 +71,7 @@ export default function Pickup({ settings }) {
   const [redoForm, setRedoForm] = useState(null);
   const [addrSuggestions, setAddrSuggestions] = useState([]);
   const [addrTimer, setAddrTimer] = useState(null);
+  const [addrError, setAddrError] = useState('');
 
   const tz = settings?.timezone || 'America/New_York';
   const tzShort = { 'America/New_York': 'ET', 'America/Chicago': 'CT', 'America/Denver': 'MT', 'America/Los_Angeles': 'PT' }[tz] || tz?.replace(/^America\//, '').replace(/_/g, ' ') || 'UTC';
@@ -90,14 +91,21 @@ export default function Pickup({ settings }) {
 
   function searchAddress(query, setter) {
     if (addrTimer) clearTimeout(addrTimer);
-    if (!query || query.length < 4) { setAddrSuggestions([]); return; }
+    if (!query || query.length < 4) { setAddrSuggestions([]); setAddrError(''); return; }
     const t = setTimeout(async () => {
       try {
         const res = await fetch(`/api/geocode/autocomplete?q=${encodeURIComponent(query)}`);
         if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
           setAddrSuggestions(await res.json());
+          setAddrError('');
+        } else {
+          console.error(`[geocode] autocomplete failed: ${res.status} ${res.statusText}`, await res.text().catch(() => ''));
+          setAddrError('Address suggestions unavailable');
         }
-      } catch { /* ignore */ }
+      } catch (err) {
+        console.error('[geocode] autocomplete error:', err);
+        setAddrError('Address suggestions unavailable');
+      }
     }, 300);
     setAddrTimer(t);
   }
@@ -248,6 +256,7 @@ export default function Pickup({ settings }) {
                   ))}
                 </div>
               )}
+              {addrError && <div style={{ fontSize: 11, color: '#dc2626', marginTop: 2 }}>{addrError}</div>}
             </div>
             <div><label style={label}>Pickup Number</label><input style={input} value={form.pickupNumber} onChange={set('pickupNumber')} placeholder="Hidden until check-in passes" /></div>
           </div>
@@ -437,6 +446,7 @@ export default function Pickup({ settings }) {
                             ))}
                           </div>
                         )}
+                        {addrError && <div style={{ fontSize: 11, color: '#dc2626', marginTop: 2 }}>{addrError}</div>}
                       </div>
                       <div><label style={label}>Pickup Number</label><input style={input} value={redoForm.pickupNumber} onChange={e => setRedoForm(f => ({...f, pickupNumber: e.target.value}))} /></div>
                       <div><label style={label}>Driver Name *</label><input style={input} value={redoForm.driverName} onChange={e => setRedoForm(f => ({...f, driverName: e.target.value}))} /></div>

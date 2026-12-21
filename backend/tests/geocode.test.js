@@ -305,5 +305,55 @@ export async function runAll() {
       'searchAddress must verify application/json content-type');
   }));
 
+  results.push(await t('frontend: searchAddress logs errors instead of swallowing', async () => {
+    const { readFileSync } = await import('fs');
+    const src = readFileSync(new URL('../../frontend/src/pages/Pickup.jsx', import.meta.url), 'utf8');
+    assert(src.includes('console.error') && src.includes('[geocode]'),
+      'searchAddress must console.error failed autocomplete calls');
+    assert(src.includes('Address suggestions unavailable'),
+      'searchAddress must set an error message for the UI');
+  }));
+
+  // ── Auth integration: requireAuth + geocode route ─────────────────────────
+
+  results.push(await t('auth: geocode route requires cookie — 401 without, passes with', async () => {
+    const { requireAuth } = await import('../middleware/requireAuth.js');
+    const { signToken } = await import('../lib/auth.js');
+
+    // Without cookie → 401
+    let statusCode;
+    const noAuthReq = { cookies: {} };
+    const noAuthRes = { status(c) { statusCode = c; return this; }, json() {} };
+    requireAuth(noAuthReq, noAuthRes, () => {});
+    assert(statusCode === 401, `no cookie should get 401, got ${statusCode}`);
+
+    // With valid cookie → next() called, req.auth populated
+    const token = signToken({ sub: 'test@test.com', tenant: 'test-brokerage' });
+    let nextCalled = false;
+    const authReq = { cookies: { auth: token } };
+    const authRes = { status() { return this; }, json() {} };
+    requireAuth(authReq, authRes, () => { nextCalled = true; });
+    assert(nextCalled, 'valid cookie must call next()');
+    assert(authReq.auth?.tenant === 'test-brokerage', `req.auth.tenant must be set, got ${authReq.auth?.tenant}`);
+  }));
+
+  results.push(await t('auth: geocode route registered after requireAuth in server.js', async () => {
+    const { readFileSync } = await import('fs');
+    const src = readFileSync(new URL('../server.js', import.meta.url), 'utf8');
+    const authLine = src.indexOf("app.use('/api', requireAuth)");
+    const geocodeLine = src.indexOf("app.use('/api/geocode'");
+    assert(authLine > 0, 'requireAuth must be in server.js');
+    assert(geocodeLine > 0, 'geocode route must be in server.js');
+    assert(geocodeLine > authLine,
+      `geocode route (offset ${geocodeLine}) must come AFTER requireAuth (offset ${authLine})`);
+  }));
+
+  results.push(await t('auth: geocode uses req.auth.tenant for rate limit (proves auth ran)', async () => {
+    const { readFileSync } = await import('fs');
+    const src = readFileSync(new URL('../routes/geocode.js', import.meta.url), 'utf8');
+    assert(src.includes('req.auth.tenant'),
+      'geocode handler must read req.auth.tenant (set by requireAuth)');
+  }));
+
   return results;
 }
