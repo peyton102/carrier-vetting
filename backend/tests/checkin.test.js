@@ -570,19 +570,19 @@ export async function runAll() {
   function pdfText(buf) {
     const raw = buf.toString('binary');
     const parts = [];
+    // Anchor on ">>\nstream\n" to avoid false matches inside compressed data
+    const marker = '>>\nstream\n';
     let pos = 0;
     while (true) {
-      let si = raw.indexOf('stream\n', pos);
-      if (si === -1) break;
-      si = raw.indexOf('\n', si) + 1;
-      const ei = raw.indexOf('endstream', si);
+      const mi = raw.indexOf(marker, pos);
+      if (mi === -1) break;
+      const si = mi + marker.length;
+      const ei = raw.indexOf('\nendstream', si);
       if (ei === -1) break;
-      let block = raw.substring(si, ei);
-      if (block.endsWith('\r\n')) block = block.slice(0, -2);
-      else if (block.endsWith('\n')) block = block.slice(0, -1);
+      const block = raw.substring(si, ei);
       let dec;
       try { dec = inflateSync(Buffer.from(block, 'binary')).toString('latin1'); }
-      catch { pos = ei + 9; continue; }
+      catch { pos = ei + 10; continue; }
       const hexRe = /<([0-9a-f]+)>/gi;
       let m;
       while ((m = hexRe.exec(dec)) !== null) {
@@ -591,7 +591,7 @@ export async function runAll() {
           s += String.fromCharCode(parseInt(hex.substr(i, 2), 16));
         parts.push(s);
       }
-      pos = ei + 9;
+      pos = ei + 10;
     }
     return parts.join('');
   }
@@ -615,7 +615,7 @@ export async function runAll() {
     vin_valid: true,
     pickup_address: '4100 Eagle Pass Blvd, Laredo, TX 78045',
     pickup_lat: 27.5544, pickup_lng: -99.4903,
-    pickup_number: 'PU-77201',
+    pickup_number: 'TEST123',
     checkin_status: 'passed',
     checkin_lat: 27.5541, checkin_lng: -99.4907,
     checkin_distance_mi: 0.21,
@@ -684,19 +684,19 @@ export async function runAll() {
   // Old code: if (v.pickup_number) — shows on ANY status
   // New code: if (v.pickup_number && v.checkin_status === 'passed')
 
-  results.push(await t('pickup-pdf: failed status hides pickup number PU-77201', () => {
-    assert(!txtFailed.includes('PU-77201'),
-      `failed PDF must NOT contain PU-77201, but it does`);
+  results.push(await t('pickup-pdf: failed status hides pickup number TEST123', () => {
+    assert(!txtFailed.includes('TEST123'),
+      `failed PDF must NOT contain TEST123, but it does`);
   }));
 
-  results.push(await t('pickup-pdf: expired status hides pickup number PU-77201', () => {
-    assert(!txtExpired.includes('PU-77201'),
-      `expired PDF must NOT contain PU-77201, but it does`);
+  results.push(await t('pickup-pdf: expired status hides pickup number TEST123', () => {
+    assert(!txtExpired.includes('TEST123'),
+      `expired PDF must NOT contain TEST123, but it does`);
   }));
 
-  results.push(await t('pickup-pdf: pending status hides pickup number PU-77201', () => {
-    assert(!txtPending.includes('PU-77201'),
-      `pending PDF must NOT contain PU-77201, but it does`);
+  results.push(await t('pickup-pdf: pending status hides pickup number TEST123', () => {
+    assert(!txtPending.includes('TEST123'),
+      `pending PDF must NOT contain TEST123, but it does`);
   }));
 
   // ── 4–5: Linked Vetting Certificate section when snapshot=null ─────────
