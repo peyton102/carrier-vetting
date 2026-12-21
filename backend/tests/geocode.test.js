@@ -21,6 +21,7 @@ const PHOTON_FEATURE_US = {
     state: 'Texas',
     postcode: '75201',
     country: 'United States',
+    countrycode: 'US',
   },
 };
 
@@ -32,6 +33,7 @@ const PHOTON_FEATURE_NON_US = {
     city: 'London',
     state: 'England',
     country: 'United Kingdom',
+    countrycode: 'GB',
   },
 };
 
@@ -41,6 +43,7 @@ const PHOTON_FEATURE_PARTIAL = {
   properties: {
     name: 'Brooklyn',
     country: 'United States',
+    countrycode: 'US',
   },
 };
 
@@ -99,6 +102,26 @@ export async function runAll() {
     assert(s.city === null, 'missing city should be null');
     assert(s.state === null, 'missing state should be null');
     assert(s.postcode === null, 'missing postcode should be null');
+  }));
+
+  // ── countrycode filter (fail→pass: old code used country name, new uses ISO code)
+
+  results.push(await t('photon: US filter uses countrycode, not country name (fail→pass)', () => {
+    // Real Photon response for "6959 perch" — captured from production.
+    // Old code filtered by country === 'United States' which breaks when
+    // Photon returns a localized country name from non-US server IPs.
+    // New code filters by countrycode === 'US' (always ISO, never localized).
+    const photonFromRender = {type:'FeatureCollection',features:[{type:'Feature',
+      properties:{osm_type:'N',osm_id:10785843734,osm_key:'place',osm_value:'house',
+        type:'house',housenumber:'6959',street:'Perch Hammock Loop',city:'Groveland',
+        county:'Lake',state:'Florida',country:'États-Unis',postcode:'34736',
+        countrycode:'US'},
+      geometry:{type:'Point',coordinates:[-81.841347,28.6034043]}}]};
+    const results = parsePhotonResults(photonFromRender);
+    assert(results.length === 1,
+      `countrycode filter must match US result even with localized country name, got ${results.length}`);
+    assert(results[0].display_name.includes('6959 Perch Hammock Loop'),
+      `display_name: ${results[0].display_name}`);
   }));
 
   // ── Real Photon house address (housenumber + street, no name) ──────────────

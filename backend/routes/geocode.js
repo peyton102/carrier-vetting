@@ -44,12 +44,13 @@ export function parsePhotonFeature(f) {
 
 /**
  * Parse the full Photon response JSON into an array of US-only suggestions.
+ * Filters by ISO countrycode (not the locale-dependent country name).
  * Returns at most 5 results.
  */
 export function parsePhotonResults(json) {
   if (!json?.features?.length) return [];
   return json.features
-    .filter(f => f.properties?.country === 'United States')
+    .filter(f => (f.properties?.countrycode || '').toUpperCase() === 'US')
     .slice(0, 5)
     .map(parsePhotonFeature);
 }
@@ -80,11 +81,18 @@ router.get('/autocomplete', async (req, res) => {
       headers: { 'User-Agent': 'Torevez-CarrierVetting/1.0' },
       signal: AbortSignal.timeout(PHOTON_TIMEOUT_MS),
     });
-    if (!resp.ok) return res.json([]);
+    if (!resp.ok) {
+      console.error(`[GEOCODE] Photon returned ${resp.status} for q="${q.trim()}"`);
+      return res.status(502).json({ error: `Photon returned ${resp.status}` });
+    }
     const json = await resp.json();
-    return res.json(parsePhotonResults(json));
-  } catch {
-    return res.json([]);
+    const totalFeatures = json?.features?.length || 0;
+    const results = parsePhotonResults(json);
+    console.log(`[GEOCODE] q="${q.trim()}" — Photon ${resp.status}, ${totalFeatures} features, ${results.length} after US filter`);
+    return res.json(results);
+  } catch (err) {
+    console.error(`[GEOCODE] Photon fetch failed for q="${q.trim()}":`, err.message || err);
+    return res.status(502).json({ error: `Photon unreachable: ${err.message || 'unknown'}` });
   }
 });
 
