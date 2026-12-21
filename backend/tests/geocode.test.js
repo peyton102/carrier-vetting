@@ -89,16 +89,57 @@ export async function runAll() {
 
   results.push(await t('photon: parsePhotonFeature — builds display_name from parts', () => {
     const s = parsePhotonFeature(PHOTON_FEATURE_US);
-    assert(s.display_name === '123 Main St, Dallas, Texas, 75201, United States',
+    assert(s.display_name === '123 Main St, Dallas, Texas, 75201',
       `display_name wrong: ${s.display_name}`);
   }));
 
   results.push(await t('photon: parsePhotonFeature — handles missing properties gracefully', () => {
     const s = parsePhotonFeature(PHOTON_FEATURE_PARTIAL);
-    assert(s.display_name === 'Brooklyn, United States', `expected partial display, got: ${s.display_name}`);
+    assert(s.display_name === 'Brooklyn', `expected partial display, got: ${s.display_name}`);
     assert(s.city === null, 'missing city should be null');
     assert(s.state === null, 'missing state should be null');
     assert(s.postcode === null, 'missing postcode should be null');
+  }));
+
+  // ── Real Photon house address (housenumber + street, no name) ──────────────
+
+  results.push(await t('photon: house result — display_name includes housenumber + street', () => {
+    const houseFeature = {
+      type: 'Feature',
+      geometry: { type: 'Point', coordinates: [-81.841347, 28.6034043] },
+      properties: {
+        housenumber: '6959', street: 'Perch Hammock Loop',
+        city: 'Groveland', state: 'Florida', postcode: '34736',
+        country: 'United States', countrycode: 'US',
+      },
+    };
+    const out = parsePhotonResults({ features: [houseFeature] });
+    assert(out.length === 1, `expected 1 result, got ${out.length}`);
+    assert(out[0].display_name.includes('6959 Perch Hammock Loop'),
+      `display_name must include street: ${out[0].display_name}`);
+    assert(out[0].display_name.includes('Groveland'),
+      `display_name must include city: ${out[0].display_name}`);
+    assert(out[0].lat === 28.6034043, `lat wrong: ${out[0].lat}`);
+    assert(out[0].lng === -81.841347, `lng wrong: ${out[0].lng}`);
+  }));
+
+  results.push(await t('photon: type "6959 perch hammock" → suggestion with street renders', () => {
+    // Simulates the full pipeline: user types query → Photon returns house →
+    // parsePhotonResults → non-empty array → dropdown would render
+    const query = '6959 perch hammock';
+    assert(query.length >= 4, 'query passes min-length check');
+    const photonBody = {type:'FeatureCollection',features:[{type:'Feature',
+      properties:{housenumber:'6959',street:'Perch Hammock Loop',city:'Groveland',
+        state:'Florida',country:'United States',postcode:'34736',countrycode:'US'},
+      geometry:{type:'Point',coordinates:[-81.841347,28.6034043]}}]};
+    const suggestions = parsePhotonResults(photonBody);
+    assert(suggestions.length > 0, 'must have at least one suggestion (dropdown renders)');
+    assert(suggestions[0].display_name.includes('6959'),
+      `suggestion must show house number, got: ${suggestions[0].display_name}`);
+    assert(suggestions[0].display_name.includes('Perch Hammock'),
+      `suggestion must show street name, got: ${suggestions[0].display_name}`);
+    assert(typeof suggestions[0].lat === 'number' && typeof suggestions[0].lng === 'number',
+      'suggestion must have numeric lat/lng for pickSuggestion');
   }));
 
   // ── 9–14: Autocomplete query validation logic ─────────────────────────────
@@ -251,6 +292,17 @@ export async function runAll() {
     assert(!PROXY_URL.includes('nominatim'), 'must not contain nominatim');
     assert(!PROXY_URL.includes('photon.komoot'), 'must not expose Photon URL to browser');
     assert(!PROXY_URL.includes('key='), 'must not contain API key');
+  }));
+
+  results.push(await t('frontend: searchAddress checks content-type before parsing JSON', async () => {
+    // If the route is missing, Express SPA catch-all returns 200 + text/html.
+    // Frontend must check content-type to avoid calling res.json() on HTML.
+    const { readFileSync } = await import('fs');
+    const src = readFileSync(new URL('../../frontend/src/pages/Pickup.jsx', import.meta.url), 'utf8');
+    assert(src.includes('content-type') || src.includes('Content-Type'),
+      'searchAddress must check response content-type to guard against HTML fallback');
+    assert(src.includes('application/json'),
+      'searchAddress must verify application/json content-type');
   }));
 
   return results;

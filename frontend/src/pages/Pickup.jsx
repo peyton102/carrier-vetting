@@ -94,7 +94,9 @@ export default function Pickup({ settings }) {
     const t = setTimeout(async () => {
       try {
         const res = await fetch(`/api/geocode/autocomplete?q=${encodeURIComponent(query)}`);
-        if (res.ok) setAddrSuggestions(await res.json());
+        if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+          setAddrSuggestions(await res.json());
+        }
       } catch { /* ignore */ }
     }, 300);
     setAddrTimer(t);

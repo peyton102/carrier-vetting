@@ -26,13 +26,15 @@ export function parsePhotonFeature(f) {
   const coords = f.geometry?.coordinates || [];
   const lng = coords[0];
   const lat = coords[1];
-  const parts = [props.name, props.city, props.state, props.postcode, props.country]
-    .filter(Boolean);
+  // Build street line: "6959 Perch Hammock Loop" (housenumber + street)
+  const streetParts = [props.housenumber, props.street].filter(Boolean);
+  const streetLine = streetParts.join(' ') || props.name || null;
+  const parts = [streetLine, props.city, props.state, props.postcode].filter(Boolean);
   return {
     lat,
     lng,
     display_name: parts.join(', '),
-    name: props.name || null,
+    name: streetLine,
     city: props.city || null,
     state: props.state || null,
     postcode: props.postcode || null,
