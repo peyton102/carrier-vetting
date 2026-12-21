@@ -93,17 +93,15 @@ export default function Pickup({ settings }) {
     if (!query || query.length < 4) { setAddrSuggestions([]); return; }
     const t = setTimeout(async () => {
       try {
-        const res = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&countrycodes=us&format=json&limit=5&addressdetails=1`, {
-          headers: { 'Accept': 'application/json' },
-        });
+        const res = await fetch(`/api/geocode/autocomplete?q=${encodeURIComponent(query)}`);
         if (res.ok) setAddrSuggestions(await res.json());
       } catch { /* ignore */ }
-    }, 350);
+    }, 300);
     setAddrTimer(t);
   }
 
   function pickSuggestion(s, setter) {
-    setter(prev => ({ ...prev, pickupAddress: s.display_name, pickupLat: parseFloat(s.lat), pickupLng: parseFloat(s.lon) }));
+    setter(prev => ({ ...prev, pickupAddress: s.display_name, pickupLat: parseFloat(s.lat), pickupLng: parseFloat(s.lng) }));
     setAddrSuggestions([]);
   }
 

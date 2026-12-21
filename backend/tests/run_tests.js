@@ -7,10 +7,11 @@
 //   --golden-only  run golden fixture tests only
 //   --sms-only     run SMS BASIC estimate tests only
 
-import { runAll as runRules }   from './rules.test.js';
-import { runAll as runLive  }   from './live.test.js';
-import { runAll as runSms   }   from './sms.test.js';
-import { runAll as runCheckin } from './checkin.test.js';
+import { runAll as runRules }    from './rules.test.js';
+import { runAll as runLive  }    from './live.test.js';
+import { runAll as runSms   }    from './sms.test.js';
+import { runAll as runCheckin }  from './checkin.test.js';
+import { runAll as runGeocode }  from './geocode.test.js';
 import runGolden from './golden/golden.test.js';
 
 const G = '\x1b[32m', R = '\x1b[31m', Y = '\x1b[33m', B = '\x1b[1m', D = '\x1b[2m', X = '\x1b[0m';
@@ -49,6 +50,13 @@ async function main() {
     const cs = await runCheckin();
     cs.forEach(r => { row(r); if (!r.skip) { totalRun++; if (r.pass) totalPass++; else anyFailed = true; } });
     console.log(`\n  ${cs.filter(r => r.pass).length}/${cs.filter(r => !r.skip).length} passed`);
+  }
+
+  if (checkinOnly || rulesOnly || (!liveOnly && !goldenOnly && !smsOnly)) {
+    sep('Geocode autocomplete tests (offline)');
+    const gs2 = await runGeocode();
+    gs2.forEach(r => { row(r); if (!r.skip) { totalRun++; if (r.pass) totalPass++; else anyFailed = true; } });
+    console.log(`\n  ${gs2.filter(r => r.pass).length}/${gs2.filter(r => !r.skip).length} passed`);
   }
 
   if (smsOnly || (!rulesOnly && !liveOnly && !goldenOnly)) {
