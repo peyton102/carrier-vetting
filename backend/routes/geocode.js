@@ -1,58 +1,54 @@
 // ── Geocode proxy routes ──────────────────────────────────────────────────────
-// Proxies address autocomplete through Photon (photon.komoot.io) so the
-// browser never calls a geocoding service directly (no key exposure, no
-// Nominatim usage-policy violations).
+// Proxies address autocomplete through Geoapify so the browser never calls a
+// geocoding service directly (no key exposure).
 //
-// Photon is free, OSM-based, and explicitly allows autocomplete.
+// Geoapify free tier: 3,000 requests/day, autocomplete allowed.
 // Mounted under /api (behind requireAuth).
 
 import express from 'express';
 
 const router = express.Router();
 
-const PHOTON_URL = 'https://photon.komoot.io/api';
+const GEOAPIFY_URL = 'https://api.geoapify.com/v1/geocode/autocomplete';
 const MIN_QUERY_LEN = 4;
 const MIN_INTERVAL_MS = 300;        // per-tenant rate limit
-const PHOTON_TIMEOUT_MS = 5000;
+const GEOAPIFY_TIMEOUT_MS = 5000;
 
 // In-memory per-tenant rate limiter
 const lastCall = new Map();
 
 /**
- * Parse a single Photon GeoJSON feature into a flat suggestion object.
+ * Parse a single Geoapify result into a flat suggestion object.
  */
-export function parsePhotonFeature(f) {
-  const props = f.properties || {};
-  const coords = f.geometry?.coordinates || [];
-  const lng = coords[0];
-  const lat = coords[1];
-  // Build street line: "6959 Perch Hammock Loop" (housenumber + street)
-  const streetParts = [props.housenumber, props.street].filter(Boolean);
-  const streetLine = streetParts.join(' ') || props.name || null;
-  const parts = [streetLine, props.city, props.state, props.postcode].filter(Boolean);
+export function parseGeoapifyResult(r) {
+  const lat = r.lat;
+  const lng = r.lon;
+  const streetParts = [r.housenumber, r.street].filter(Boolean);
+  const streetLine = streetParts.join(' ') || r.name || null;
+  const parts = [streetLine, r.city, r.state, r.postcode].filter(Boolean);
   return {
     lat,
     lng,
     display_name: parts.join(', '),
     name: streetLine,
-    city: props.city || null,
-    state: props.state || null,
-    postcode: props.postcode || null,
-    country: props.country || null,
+    city: r.city || null,
+    state: r.state || null,
+    postcode: r.postcode || null,
+    country: r.country || null,
   };
 }
 
 /**
- * Parse the full Photon response JSON into an array of US-only suggestions.
- * Filters by ISO countrycode (not the locale-dependent country name).
+ * Parse the full Geoapify response JSON into an array of US-only suggestions.
+ * Filters by ISO country_code (not locale-dependent country name).
  * Returns at most 5 results.
  */
-export function parsePhotonResults(json) {
-  if (!json?.features?.length) return [];
-  return json.features
-    .filter(f => (f.properties?.countrycode || '').toUpperCase() === 'US')
+export function parseGeoapifyResults(json) {
+  if (!json?.results?.length) return [];
+  return json.results
+    .filter(r => (r.country_code || '').toUpperCase() === 'US')
     .slice(0, 5)
-    .map(parsePhotonFeature);
+    .map(parseGeoapifyResult);
 }
 
 // ── GET /api/geocode/autocomplete?q=... ──────────────────────────────────────
@@ -71,28 +67,37 @@ router.get('/autocomplete', async (req, res) => {
   }
   lastCall.set(tenant, now);
 
+  const apiKey = process.env.GEOAPIFY_API_KEY;
+  if (!apiKey) {
+    console.error('[GEOCODE] GEOAPIFY_API_KEY not set');
+    return res.status(502).json({ error: 'Geocode service not configured' });
+  }
+
   try {
     const params = new URLSearchParams({
-      q: q.trim(),
-      limit: '8',      // fetch a few extra so we still have 5 after US filter
+      text: q.trim(),
+      limit: '8',
       lang: 'en',
+      filter: 'countrycode:us',
+      apiKey,
     });
-    const resp = await fetch(`${PHOTON_URL}?${params}`, {
-      headers: { 'User-Agent': 'Torevez-CarrierVetting/1.0' },
-      signal: AbortSignal.timeout(PHOTON_TIMEOUT_MS),
+    const resp = await fetch(`${GEOAPIFY_URL}?${params}`, {
+      signal: AbortSignal.timeout(GEOAPIFY_TIMEOUT_MS),
     });
     if (!resp.ok) {
-      console.error(`[GEOCODE] Photon returned ${resp.status} for q="${q.trim()}"`);
-      return res.status(502).json({ error: `Photon returned ${resp.status}` });
+      console.error(`[GEOCODE] Geoapify returned ${resp.status} for q="${q.trim()}"`);
+      return res.status(502).json({ error: `Geoapify returned ${resp.status}` });
     }
     const json = await resp.json();
-    const totalFeatures = json?.features?.length || 0;
-    const results = parsePhotonResults(json);
-    console.log(`[GEOCODE] q="${q.trim()}" — Photon ${resp.status}, ${totalFeatures} features, ${results.length} after US filter`);
+    const totalResults = json?.results?.length || 0;
+    const results = parseGeoapifyResults(json);
+    console.log(`[GEOCODE] q="${q.trim()}" — Geoapify ${resp.status}, ${totalResults} results, ${results.length} after US filter`);
     return res.json(results);
   } catch (err) {
-    console.error(`[GEOCODE] Photon fetch failed for q="${q.trim()}":`, err.message || err);
-    return res.status(502).json({ error: `Photon unreachable: ${err.message || 'unknown'}` });
+    const cause = err.cause || {};
+    console.error(`[GEOCODE] Geoapify fetch failed for q="${q.trim()}":`, err.message || err,
+      '| cause:', { code: cause.code, errno: cause.errno, hostname: cause.hostname });
+    return res.status(502).json({ error: `Geocode service unreachable: ${err.message || 'unknown'}` });
   }
 });
 

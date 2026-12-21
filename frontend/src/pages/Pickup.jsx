@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 
 const card = {
   background: '#fff', borderRadius: 10, border: '1px solid #e2e8f0',
@@ -70,8 +70,9 @@ export default function Pickup({ settings }) {
   const [redoing, setRedoing] = useState(false);
   const [redoForm, setRedoForm] = useState(null);
   const [addrSuggestions, setAddrSuggestions] = useState([]);
-  const [addrTimer, setAddrTimer] = useState(null);
   const [addrError, setAddrError] = useState('');
+  const addrTimerRef = useRef(null);
+  const addrAbortRef = useRef(null);
 
   const tz = settings?.timezone || 'America/New_York';
   const tzShort = { 'America/New_York': 'ET', 'America/Chicago': 'CT', 'America/Denver': 'MT', 'America/Los_Angeles': 'PT' }[tz] || tz?.replace(/^America\//, '').replace(/_/g, ' ') || 'UTC';
@@ -90,11 +91,14 @@ export default function Pickup({ settings }) {
   }
 
   function searchAddress(query, setter) {
-    if (addrTimer) clearTimeout(addrTimer);
+    if (addrTimerRef.current) clearTimeout(addrTimerRef.current);
+    if (addrAbortRef.current) addrAbortRef.current.abort();
     if (!query || query.length < 4) { setAddrSuggestions([]); setAddrError(''); return; }
-    const t = setTimeout(async () => {
+    addrTimerRef.current = setTimeout(async () => {
+      const ac = new AbortController();
+      addrAbortRef.current = ac;
       try {
-        const res = await fetch(`/api/geocode/autocomplete?q=${encodeURIComponent(query)}`);
+        const res = await fetch(`/api/geocode/autocomplete?q=${encodeURIComponent(query)}`, { signal: ac.signal });
         if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
           setAddrSuggestions(await res.json());
           setAddrError('');
@@ -103,11 +107,11 @@ export default function Pickup({ settings }) {
           setAddrError('Address suggestions unavailable');
         }
       } catch (err) {
+        if (err.name === 'AbortError') return; // cancelled by newer keystroke
         console.error('[geocode] autocomplete error:', err);
         setAddrError('Address suggestions unavailable');
       }
-    }, 300);
-    setAddrTimer(t);
+    }, 350);
   }
 
   function pickSuggestion(s, setter) {

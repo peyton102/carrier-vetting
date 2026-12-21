@@ -1,8 +1,8 @@
 // Geocode autocomplete + Nominatim offline tests — no network, no DB.
-// Tests the Photon response parsing, proxy validation, rate-limit logic,
+// Tests the Geoapify response parsing, proxy validation, rate-limit logic,
 // Nominatim User-Agent / rate-limit policy, and frontend integration points.
 
-import { parsePhotonFeature, parsePhotonResults } from '../routes/geocode.js';
+import { parseGeoapifyResult, parseGeoapifyResults } from '../routes/geocode.js';
 import { NOMINATIM_USER_AGENT, distanceMiles } from '../lib/geocode.js';
 
 function assert(cond, msg) { if (!cond) throw new Error(msg); }
@@ -11,132 +11,115 @@ async function t(name, fn) {
   catch (e) { return { name, pass: false, error: e.message }; }
 }
 
-// ── Photon fixtures ──────────────────────────────────────────────────────────
-const PHOTON_FEATURE_US = {
-  type: 'Feature',
-  geometry: { type: 'Point', coordinates: [-96.797, 32.7767] },
-  properties: {
-    name: '123 Main St',
-    city: 'Dallas',
-    state: 'Texas',
-    postcode: '75201',
-    country: 'United States',
-    countrycode: 'US',
-  },
+// ── Geoapify fixtures ────────────────────────────────────────────────────────
+
+// Real captured Geoapify response for "6959 perch hammock"
+const GEOAPIFY_RESULT_PERCH = {
+  datasource: { sourcename: 'openstreetmap', attribution: '© OpenStreetMap contributors' },
+  housenumber: '6959', street: 'Perch Hammock Loop',
+  city: 'Groveland', county: 'Lake County', state: 'Florida',
+  postcode: '34736', country: 'United States of America',
+  country_code: 'us',
+  lat: 28.6034043, lon: -81.841347,
+  formatted: '6959 Perch Hammock Loop, Groveland, FL 34736, United States of America',
+  result_type: 'building',
+  rank: { popularity: 7.76, confidence: 1 },
 };
 
-const PHOTON_FEATURE_NON_US = {
-  type: 'Feature',
-  geometry: { type: 'Point', coordinates: [-0.1278, 51.5074] },
-  properties: {
-    name: '10 Downing St',
-    city: 'London',
-    state: 'England',
-    country: 'United Kingdom',
-    countrycode: 'GB',
-  },
+const GEOAPIFY_RESULT_NON_US = {
+  housenumber: '10', street: 'Downing Street',
+  city: 'London', state: 'England', postcode: 'SW1A 2AA',
+  country: 'United Kingdom', country_code: 'gb',
+  lat: 51.5034, lon: -0.1276,
 };
 
-const PHOTON_FEATURE_PARTIAL = {
-  type: 'Feature',
-  geometry: { type: 'Point', coordinates: [-73.935, 40.730] },
-  properties: {
-    name: 'Brooklyn',
-    country: 'United States',
-    countrycode: 'US',
-  },
+const GEOAPIFY_RESULT_PARTIAL = {
+  name: 'Brooklyn',
+  country: 'United States of America', country_code: 'us',
+  lat: 40.6782, lon: -73.9442,
+};
+
+const GEOAPIFY_RESULT_DALLAS = {
+  housenumber: '123', street: 'Main St',
+  city: 'Dallas', state: 'Texas', postcode: '75201',
+  country: 'United States of America', country_code: 'us',
+  lat: 32.7767, lon: -96.797,
 };
 
 export async function runAll() {
   const results = [];
 
-  // ── 1–8: Photon response parsing ───────────────────────────────────────────
+  // ── 1–8: Geoapify response parsing ────────────────────────────────────────
 
-  results.push(await t('photon: parsePhotonResults — valid US feature → 1 result', () => {
-    const json = { type: 'FeatureCollection', features: [PHOTON_FEATURE_US] };
-    const out = parsePhotonResults(json);
+  results.push(await t('geoapify: parseGeoapifyResults — valid US result → 1 result', () => {
+    const json = { results: [GEOAPIFY_RESULT_DALLAS] };
+    const out = parseGeoapifyResults(json);
     assert(out.length === 1, `expected 1, got ${out.length}`);
     assert(out[0].lat === 32.7767, `lat should be 32.7767, got ${out[0].lat}`);
     assert(out[0].lng === -96.797, `lng should be -96.797, got ${out[0].lng}`);
   }));
 
-  results.push(await t('photon: parsePhotonResults — empty features → []', () => {
-    const out = parsePhotonResults({ type: 'FeatureCollection', features: [] });
+  results.push(await t('geoapify: parseGeoapifyResults — empty results → []', () => {
+    const out = parseGeoapifyResults({ results: [] });
     assert(out.length === 0, 'should be empty');
   }));
 
-  results.push(await t('photon: parsePhotonResults — null/undefined → []', () => {
-    assert(parsePhotonResults(null).length === 0, 'null → []');
-    assert(parsePhotonResults(undefined).length === 0, 'undefined → []');
-    assert(parsePhotonResults({}).length === 0, 'empty obj → []');
+  results.push(await t('geoapify: parseGeoapifyResults — null/undefined → []', () => {
+    assert(parseGeoapifyResults(null).length === 0, 'null → []');
+    assert(parseGeoapifyResults(undefined).length === 0, 'undefined → []');
+    assert(parseGeoapifyResults({}).length === 0, 'empty obj → []');
   }));
 
-  results.push(await t('photon: parsePhotonResults — filters non-US results', () => {
-    const json = { features: [PHOTON_FEATURE_US, PHOTON_FEATURE_NON_US] };
-    const out = parsePhotonResults(json);
+  results.push(await t('geoapify: parseGeoapifyResults — filters non-US results', () => {
+    const json = { results: [GEOAPIFY_RESULT_DALLAS, GEOAPIFY_RESULT_NON_US] };
+    const out = parseGeoapifyResults(json);
     assert(out.length === 1, `should filter to 1 US result, got ${out.length}`);
     assert(out[0].city === 'Dallas', 'surviving result should be Dallas');
   }));
 
-  results.push(await t('photon: parsePhotonResults — limits to 5 results', () => {
-    const features = Array.from({ length: 10 }, () => ({ ...PHOTON_FEATURE_US }));
-    const out = parsePhotonResults({ features });
+  results.push(await t('geoapify: parseGeoapifyResults — limits to 5 results', () => {
+    const many = Array.from({ length: 10 }, () => ({ ...GEOAPIFY_RESULT_DALLAS }));
+    const out = parseGeoapifyResults({ results: many });
     assert(out.length === 5, `should cap at 5, got ${out.length}`);
   }));
 
-  results.push(await t('photon: parsePhotonFeature — extracts lat/lng from GeoJSON coords', () => {
-    const s = parsePhotonFeature(PHOTON_FEATURE_US);
+  results.push(await t('geoapify: parseGeoapifyResult — extracts lat/lng (lon→lng)', () => {
+    const s = parseGeoapifyResult(GEOAPIFY_RESULT_DALLAS);
     assert(s.lat === 32.7767, `lat wrong: ${s.lat}`);
     assert(s.lng === -96.797, `lng wrong: ${s.lng}`);
   }));
 
-  results.push(await t('photon: parsePhotonFeature — builds display_name from parts', () => {
-    const s = parsePhotonFeature(PHOTON_FEATURE_US);
+  results.push(await t('geoapify: parseGeoapifyResult — builds display_name from parts', () => {
+    const s = parseGeoapifyResult(GEOAPIFY_RESULT_DALLAS);
     assert(s.display_name === '123 Main St, Dallas, Texas, 75201',
       `display_name wrong: ${s.display_name}`);
   }));
 
-  results.push(await t('photon: parsePhotonFeature — handles missing properties gracefully', () => {
-    const s = parsePhotonFeature(PHOTON_FEATURE_PARTIAL);
+  results.push(await t('geoapify: parseGeoapifyResult — handles missing properties gracefully', () => {
+    const s = parseGeoapifyResult(GEOAPIFY_RESULT_PARTIAL);
     assert(s.display_name === 'Brooklyn', `expected partial display, got: ${s.display_name}`);
     assert(s.city === null, 'missing city should be null');
     assert(s.state === null, 'missing state should be null');
     assert(s.postcode === null, 'missing postcode should be null');
   }));
 
-  // ── countrycode filter (fail→pass: old code used country name, new uses ISO code)
+  // ── countrycode filter (fail→pass: uses ISO country_code, not country name)
 
-  results.push(await t('photon: US filter uses countrycode, not country name (fail→pass)', () => {
-    // Real Photon response for "6959 perch" — captured from production.
-    // Old code filtered by country === 'United States' which breaks when
-    // Photon returns a localized country name from non-US server IPs.
-    // New code filters by countrycode === 'US' (always ISO, never localized).
-    const photonFromRender = {type:'FeatureCollection',features:[{type:'Feature',
-      properties:{osm_type:'N',osm_id:10785843734,osm_key:'place',osm_value:'house',
-        type:'house',housenumber:'6959',street:'Perch Hammock Loop',city:'Groveland',
-        county:'Lake',state:'Florida',country:'États-Unis',postcode:'34736',
-        countrycode:'US'},
-      geometry:{type:'Point',coordinates:[-81.841347,28.6034043]}}]};
-    const results = parsePhotonResults(photonFromRender);
-    assert(results.length === 1,
-      `countrycode filter must match US result even with localized country name, got ${results.length}`);
-    assert(results[0].display_name.includes('6959 Perch Hammock Loop'),
-      `display_name: ${results[0].display_name}`);
+  results.push(await t('geoapify: US filter uses country_code, not country name (fail→pass)', () => {
+    // Real Geoapify result: country_code is 'us' (lowercase).
+    // Filter must be case-insensitive.
+    const json = { results: [GEOAPIFY_RESULT_PERCH] };
+    const out = parseGeoapifyResults(json);
+    assert(out.length === 1,
+      `country_code filter must match US result (lowercase 'us'), got ${out.length}`);
+    assert(out[0].display_name.includes('6959 Perch Hammock Loop'),
+      `display_name: ${out[0].display_name}`);
   }));
 
-  // ── Real Photon house address (housenumber + street, no name) ──────────────
+  // ── Real Geoapify house address (housenumber + street) ─────────────────────
 
-  results.push(await t('photon: house result — display_name includes housenumber + street', () => {
-    const houseFeature = {
-      type: 'Feature',
-      geometry: { type: 'Point', coordinates: [-81.841347, 28.6034043] },
-      properties: {
-        housenumber: '6959', street: 'Perch Hammock Loop',
-        city: 'Groveland', state: 'Florida', postcode: '34736',
-        country: 'United States', countrycode: 'US',
-      },
-    };
-    const out = parsePhotonResults({ features: [houseFeature] });
+  results.push(await t('geoapify: house result — display_name includes housenumber + street', () => {
+    const out = parseGeoapifyResults({ results: [GEOAPIFY_RESULT_PERCH] });
     assert(out.length === 1, `expected 1 result, got ${out.length}`);
     assert(out[0].display_name.includes('6959 Perch Hammock Loop'),
       `display_name must include street: ${out[0].display_name}`);
@@ -146,16 +129,11 @@ export async function runAll() {
     assert(out[0].lng === -81.841347, `lng wrong: ${out[0].lng}`);
   }));
 
-  results.push(await t('photon: type "6959 perch hammock" → suggestion with street renders', () => {
-    // Simulates the full pipeline: user types query → Photon returns house →
-    // parsePhotonResults → non-empty array → dropdown would render
+  results.push(await t('geoapify: type "6959 perch hammock" → suggestion with street renders', () => {
     const query = '6959 perch hammock';
     assert(query.length >= 4, 'query passes min-length check');
-    const photonBody = {type:'FeatureCollection',features:[{type:'Feature',
-      properties:{housenumber:'6959',street:'Perch Hammock Loop',city:'Groveland',
-        state:'Florida',country:'United States',postcode:'34736',countrycode:'US'},
-      geometry:{type:'Point',coordinates:[-81.841347,28.6034043]}}]};
-    const suggestions = parsePhotonResults(photonBody);
+    const json = { results: [GEOAPIFY_RESULT_PERCH] };
+    const suggestions = parseGeoapifyResults(json);
     assert(suggestions.length > 0, 'must have at least one suggestion (dropdown renders)');
     assert(suggestions[0].display_name.includes('6959'),
       `suggestion must show house number, got: ${suggestions[0].display_name}`);
@@ -165,7 +143,7 @@ export async function runAll() {
       'suggestion must have numeric lat/lng for pickSuggestion');
   }));
 
-  // ── 9–14: Autocomplete query validation logic ─────────────────────────────
+  // ── 12–17: Autocomplete query validation logic ─────────────────────────────
 
   results.push(await t('autocomplete: query < 4 chars → rejected', () => {
     for (const q of ['', 'a', 'ab', 'abc']) {
@@ -210,7 +188,7 @@ export async function runAll() {
     assert(valid, 'exactly 4 chars should pass');
   }));
 
-  // ── 15–18: Proxy rate-limiter logic ────────────────────────────────────────
+  // ── 18–21: Proxy rate-limiter logic ────────────────────────────────────────
 
   results.push(await t('proxy rate-limit: first request → allowed', () => {
     const lastCall = new Map();
@@ -247,16 +225,14 @@ export async function runAll() {
     const MIN = 300;
     const now = 1000000;
     lastCall.set('tenant-a', now);
-    // tenant-b has no entry → allowed
     const lastB = lastCall.get('tenant-b') || 0;
     const blockedB = (now - lastB) < MIN;
     assert(!blockedB, 'tenant-b should not be blocked by tenant-a');
-    // tenant-a is blocked
     const blockedA = ((now + 100) - lastCall.get('tenant-a')) < MIN;
     assert(blockedA, 'tenant-a should be blocked within window');
   }));
 
-  // ── 19–21: Nominatim server-side constraints ──────────────────────────────
+  // ── 22–24: Nominatim server-side constraints ──────────────────────────────
 
   results.push(await t('nominatim: User-Agent is set and identifies app', () => {
     assert(typeof NOMINATIM_USER_AGENT === 'string', 'should be a string');
@@ -265,9 +241,6 @@ export async function runAll() {
   }));
 
   results.push(await t('nominatim: rate limit is 1 req/s (1000ms minimum interval)', async () => {
-    // Verify the constant exported from geocode.js matches Nominatim policy.
-    // We import the module and check the interval via the User-Agent label
-    // (the actual MIN_INTERVAL_MS is internal, but we verify the policy label).
     assert(NOMINATIM_USER_AGENT.includes('server-geocode'),
       'User-Agent should label this as server-only geocoding');
   }));
@@ -280,46 +253,36 @@ export async function runAll() {
     }
   }));
 
-  // ── 22–24: Frontend integration points ─────────────────────────────────────
+  // ── 25–27: Frontend integration points ─────────────────────────────────────
 
-  results.push(await t('frontend: pickSuggestion reads .lng (Photon format), not .lon (Nominatim)', () => {
-    // Photon proxy returns { lat, lng, display_name }
-    // Old Nominatim returned { lat, lon, display_name }
+  results.push(await t('frontend: pickSuggestion reads .lng (Geoapify format), not .lon', () => {
     const suggestion = { lat: 32.7767, lng: -96.797, display_name: 'Dallas, TX' };
     const lat = parseFloat(suggestion.lat);
     const lng = parseFloat(suggestion.lng);
-    assert(!isNaN(lat) && !isNaN(lng), 'should parse lat/lng from Photon format');
+    assert(!isNaN(lat) && !isNaN(lng), 'should parse lat/lng');
     assert(lat === 32.7767, 'lat should match');
     assert(lng === -96.797, 'lng should match');
-    // Verify .lon would be undefined (breaking old code path)
-    assert(suggestion.lon === undefined, '.lon should not exist in Photon format');
+    assert(suggestion.lon === undefined, '.lon should not exist in proxy output');
   }));
 
-  results.push(await t('frontend: debounce is 300ms and min 4 chars enforced', () => {
-    // These are the constants the frontend searchAddress function should use.
-    // We just verify the contract (the actual frontend code uses these values).
-    const DEBOUNCE_MS = 300;
-    const MIN_CHARS = 4;
-    assert(DEBOUNCE_MS === 300, 'debounce should be 300ms');
-    assert(MIN_CHARS === 4, 'min chars should be 4');
-    // Verify short queries are blocked
-    assert('abc'.length < MIN_CHARS, '3 chars blocked');
-    assert('abcd'.length >= MIN_CHARS, '4 chars allowed');
+  results.push(await t('frontend: debounce uses useRef (not useState) and AbortController', async () => {
+    const { readFileSync } = await import('fs');
+    const src = readFileSync(new URL('../../frontend/src/pages/Pickup.jsx', import.meta.url), 'utf8');
+    assert(src.includes('useRef'), 'must use useRef for debounce timer');
+    assert(src.includes('AbortController'), 'must use AbortController to cancel in-flight requests');
+    assert(src.includes('AbortError'), 'must handle AbortError (ignore cancelled requests)');
+    assert(!src.includes('setAddrTimer'), 'must NOT use useState for timer (causes stale closures)');
   }));
 
   results.push(await t('frontend: proxy URL is relative /api/geocode/autocomplete (no key exposure)', () => {
-    // The frontend must NOT call any external geocoding service directly.
-    // It should call our backend proxy at /api/geocode/autocomplete.
     const PROXY_URL = '/api/geocode/autocomplete';
     assert(PROXY_URL.startsWith('/api/'), 'must be a relative API path');
     assert(!PROXY_URL.includes('nominatim'), 'must not contain nominatim');
-    assert(!PROXY_URL.includes('photon.komoot'), 'must not expose Photon URL to browser');
+    assert(!PROXY_URL.includes('geoapify.com'), 'must not expose Geoapify URL to browser');
     assert(!PROXY_URL.includes('key='), 'must not contain API key');
   }));
 
   results.push(await t('frontend: searchAddress checks content-type before parsing JSON', async () => {
-    // If the route is missing, Express SPA catch-all returns 200 + text/html.
-    // Frontend must check content-type to avoid calling res.json() on HTML.
     const { readFileSync } = await import('fs');
     const src = readFileSync(new URL('../../frontend/src/pages/Pickup.jsx', import.meta.url), 'utf8');
     assert(src.includes('content-type') || src.includes('Content-Type'),
@@ -337,20 +300,18 @@ export async function runAll() {
       'searchAddress must set an error message for the UI');
   }));
 
-  // ── Auth integration: requireAuth + geocode route ─────────────────────────
+  // ── 30–32: Auth integration: requireAuth + geocode route ───────────────────
 
   results.push(await t('auth: geocode route requires cookie — 401 without, passes with', async () => {
     const { requireAuth } = await import('../middleware/requireAuth.js');
     const { signToken } = await import('../lib/auth.js');
 
-    // Without cookie → 401
     let statusCode;
     const noAuthReq = { cookies: {} };
     const noAuthRes = { status(c) { statusCode = c; return this; }, json() {} };
     requireAuth(noAuthReq, noAuthRes, () => {});
     assert(statusCode === 401, `no cookie should get 401, got ${statusCode}`);
 
-    // With valid cookie → next() called, req.auth populated
     const token = signToken({ sub: 'test@test.com', tenant: 'test-brokerage' });
     let nextCalled = false;
     const authReq = { cookies: { auth: token } };
@@ -376,6 +337,27 @@ export async function runAll() {
     const src = readFileSync(new URL('../routes/geocode.js', import.meta.url), 'utf8');
     assert(src.includes('req.auth.tenant'),
       'geocode handler must read req.auth.tenant (set by requireAuth)');
+  }));
+
+  // ── 33: Geoapify env var required ──────────────────────────────────────────
+
+  results.push(await t('geoapify: route reads GEOAPIFY_API_KEY from env', async () => {
+    const { readFileSync } = await import('fs');
+    const src = readFileSync(new URL('../routes/geocode.js', import.meta.url), 'utf8');
+    assert(src.includes('GEOAPIFY_API_KEY'), 'must read API key from env');
+    assert(src.includes('process.env.GEOAPIFY_API_KEY'), 'must use process.env');
+    assert(!src.includes('photon.komoot'), 'must not reference Photon anymore');
+  }));
+
+  // ── 34: err.cause logging ─────────────────────────────────────────────────
+
+  results.push(await t('geoapify: error handler logs err.cause details', async () => {
+    const { readFileSync } = await import('fs');
+    const src = readFileSync(new URL('../routes/geocode.js', import.meta.url), 'utf8');
+    assert(src.includes('err.cause'), 'must log err.cause for network diagnostics');
+    assert(src.includes('cause.code'), 'must log cause.code');
+    assert(src.includes('cause.errno'), 'must log cause.errno');
+    assert(src.includes('cause.hostname'), 'must log cause.hostname');
   }));
 
   return results;
