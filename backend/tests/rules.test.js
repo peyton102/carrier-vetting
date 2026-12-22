@@ -4731,6 +4731,30 @@ export async function runAll() {
     });
   }
 
+  // Controllable stream: delivers lines on schedule, can stall or go slow
+  // opts.lines: array of CSV lines to deliver (including header)
+  // opts.stallAfter: stall (never close) after delivering this many lines
+  // opts.delayMs: delay between chunks (for slow-but-steady test)
+  function controllableStream({ lines, stallAfter, delayMs = 0 }) {
+    const encoder = new TextEncoder();
+    let delivered = 0;
+    return new ReadableStream({
+      async pull(controller) {
+        if (stallAfter !== undefined && delivered >= stallAfter) {
+          // Stall forever — the idle timeout will abort
+          return new Promise(() => {});
+        }
+        if (delivered >= lines.length) {
+          controller.close();
+          return;
+        }
+        if (delayMs > 0) await new Promise(r => setTimeout(r, delayMs));
+        controller.enqueue(encoder.encode(lines[delivered] + '\n'));
+        delivered++;
+      },
+    });
+  }
+
   // Helper: build a mock supabase + mock fetch for census cache tests (CSV stream)
   function censusMocks({ tableData, upsertError, csvRows = [], fallbackJson = {}, csvFail = false }) {
     const upserted = [];
@@ -4956,6 +4980,119 @@ export async function runAll() {
       for (const f of forbidden) {
         assert(r[f] === undefined, `census-only row must not contain '${f}', got ${JSON.stringify(r[f])}`);
       }
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }));
+
+  // ── Idle-timeout stream tests ──────────────────────────────────────────────
+  results.push(await t('refreshCensusCache: stream stalls mid-way → saves matched rows, retry targets only unmatched', async () => {
+    // Stream delivers header + 2 data rows, then stalls. DOTs 111111 and 222222
+    // should be matched and upserted. DOT 333333 is unmatched.
+    // The retry stream delivers 333333.
+    const header = '"dot_number","phone","email_address","phy_street","phy_city","phy_state"';
+    const stallingLines = [
+      header,
+      '"111111","5551111111","a@test.com","100 First","CityA","IL"',
+      '"222222","5552222222","b@test.com","200 Second","CityB","CA"',
+    ];
+    const retryLines = [
+      header,
+      '"333333","5553333333","c@test.com","300 Third","CityC","TX"',
+    ];
+
+    const upserted = [];
+    let callCount = 0;
+    const mockSupa = {
+      from(table) {
+        const rows = table === 'monitored_loads'
+          ? [{ dot_number: '111111' }, { dot_number: '222222' }, { dot_number: '333333' }]
+          : [];
+        const resolved = Promise.resolve({ data: rows, error: null });
+        const self = {
+          select()  { return self; },
+          eq()      { return resolved; },
+          gte()     { return resolved; },
+          is()      { return resolved; },
+          upsert(rowOrArr) {
+            const arr = Array.isArray(rowOrArr) ? rowOrArr : [rowOrArr];
+            upserted.push(...arr);
+            return Promise.resolve({ data: null, error: null });
+          },
+        };
+        return self;
+      },
+    };
+    const mockFetch = async (url) => {
+      callCount++;
+      if (callCount === 1) {
+        // First attempt: deliver 2 rows then stall
+        return { ok: true, status: 200, body: controllableStream({ lines: stallingLines, stallAfter: 3 }) };
+      }
+      // Retry: deliver 333333 only
+      return { ok: true, status: 200, body: controllableStream({ lines: retryLines }) };
+    };
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = mockFetch;
+    try {
+      // Use short idle timeout (200ms) so the stall triggers quickly
+      await refreshCensusCache(mockSupa, { _idleTimeoutMs: 200 });
+
+      // All 3 DOTs should be upserted (2 from attempt 1, 1 from retry)
+      const dots = upserted.map(r => r.dot_number).sort().join(',');
+      assert(dots === '111111,222222,333333',
+        `expected all 3 DOTs upserted, got ${dots}`);
+      assert(callCount === 2, `expected 2 fetch calls (attempt + retry), got ${callCount}`);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }));
+
+  results.push(await t('refreshCensusCache: slow but steady stream does not abort', async () => {
+    // Stream delivers chunks with 50ms delays — well under any idle timeout.
+    // Should complete without error.
+    const header = '"dot_number","phone","email_address","phy_street","phy_city","phy_state"';
+    const slowLines = [
+      header,
+      '"111111","5551111111","a@test.com","100 First","CityA","IL"',
+      '"222222","5552222222","b@test.com","200 Second","CityB","CA"',
+    ];
+
+    const upserted = [];
+    const mockSupa = {
+      from(table) {
+        const rows = table === 'monitored_loads' ? [{ dot_number: '111111' }, { dot_number: '222222' }] : [];
+        const resolved = Promise.resolve({ data: rows, error: null });
+        const self = {
+          select()  { return self; },
+          eq()      { return resolved; },
+          gte()     { return resolved; },
+          is()      { return resolved; },
+          upsert(rowOrArr) {
+            const arr = Array.isArray(rowOrArr) ? rowOrArr : [rowOrArr];
+            upserted.push(...arr);
+            return Promise.resolve({ data: null, error: null });
+          },
+        };
+        return self;
+      },
+    };
+    let fetchCalls = 0;
+    const mockFetch = async () => {
+      fetchCalls++;
+      return { ok: true, status: 200, body: controllableStream({ lines: slowLines, delayMs: 50 }) };
+    };
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = mockFetch;
+    try {
+      // Idle timeout 500ms, chunks arrive every 50ms — should not abort
+      await refreshCensusCache(mockSupa, { _idleTimeoutMs: 500 });
+
+      assert(fetchCalls === 1, `expected 1 fetch call (no retry), got ${fetchCalls}`);
+      const dots = upserted.map(r => r.dot_number).sort().join(',');
+      assert(dots === '111111,222222', `expected 111111,222222 upserted, got ${dots}`);
     } finally {
       globalThis.fetch = origFetch;
     }

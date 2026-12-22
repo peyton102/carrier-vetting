@@ -16,7 +16,7 @@ import { fetchSocrataGrantDate } from '../routes/fmcsa.js';
 import { normalizeAuthorityStatus, isContractOnly } from './authority.js';
 import { buildSmsOverlay, applySmsToSnapshot } from './sms.js';
 import { fetchSaferCached } from './safer_cache.js';
-import { SOCRATA_BASE, socrataFetch } from './socrata.js';
+import { SOCRATA_BASE, socrataFetch, socrataHeaders } from './socrata.js';
 
 const FMCSA_BASE = 'https://mobile.fmcsa.dot.gov/qc/services';
 const SW_BASE    = 'https://www.saferwatch.com/webservices/CarrierService32.php';
@@ -2295,7 +2295,7 @@ export async function refreshAuthorityCache(supabase, { signal } = {}) {
 // when the live Socrata call fails at vetting time.
 const CC_DS = 'az4n-8mr2';
 
-export async function refreshCensusCache(supabase, { signal } = {}) {
+export async function refreshCensusCache(supabase, { signal, _idleTimeoutMs = 60_000 } = {}) {
   console.log('[CENSUS-CACHE] Starting census cache refresh…');
   const cutoff90 = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
 
@@ -2318,23 +2318,28 @@ export async function refreshCensusCache(supabase, { signal } = {}) {
   // A single request with $select + $limit (no $order, no $offset) streams the
   // full table in natural storage order — cheap, unthrottled (~90s for 335 MB).
   // We parse lines as they arrive, keep only DOTs in our target set.
-  // If the stream drops, retry once. Then fall back to per-DOT for unmatched DOTs.
+  // Matches are upserted in 500-row batches as they're found.
+  // If the stream drops, retry targets only DOTs not yet matched/upserted.
+  // Then fall back to per-DOT for any remaining unmatched DOTs.
 
   const CC_SELECT = 'dot_number,phone,email_address,phy_street,phy_city,phy_state';
   const CC_LIMIT  = '5000000';  // well above 4.5M rows
+  const IDLE_TIMEOUT = _idleTimeoutMs;  // abort if no data arrives for this long
   const t0 = Date.now();
 
-  let scanned = 0, matched = 0, errors = 0, peakRss = 0;
-  const upsertRows = [];
+  let scanned = 0, matched = 0, errors = 0, peakRss = 0, updated = 0;
+  const matchedDots = new Set();  // DOTs already upserted (survives retries)
+  let pendingRows = [];  // buffer for batch upserts during streaming
 
   function processCsvLine(line) {
     if (!line.trim() || line.startsWith('"dot_number"')) return;
     scanned++;
     const cols = line.split(',').map(c => c.replace(/^"|"$/g, ''));
     const dot = cols[0]?.trim();
-    if (!dot || !dotSet.has(dot)) return;
+    if (!dot || !dotSet.has(dot) || matchedDots.has(dot)) return;
     matched++;
-    upsertRows.push({
+    matchedDots.add(dot);
+    pendingRows.push({
       dot_number: dot,
       pulled_at: new Date().toISOString(),
       result: {
@@ -2348,59 +2353,124 @@ export async function refreshCensusCache(supabase, { signal } = {}) {
     });
   }
 
+  async function flushPendingRows() {
+    while (pendingRows.length >= 500) {
+      if (signal?.aborted) throw new Error('aborted');
+      const batch = pendingRows.splice(0, 500);
+      let { error } = await supabase
+        .from('chameleon_cache')
+        .upsert(batch, { onConflict: 'dot_number' });
+      if (error) {
+        console.warn(`[CENSUS-CACHE] Upsert error (${error.message}), retrying batch…`);
+        const retry = await supabase
+          .from('chameleon_cache')
+          .upsert(batch, { onConflict: 'dot_number' });
+        if (retry.error) {
+          console.error(`[CENSUS-CACHE] Retry failed: ${retry.error.message}`);
+          errors += batch.length;
+          continue;
+        }
+      }
+      updated += batch.length;
+    }
+  }
+
+  async function flushAllRows() {
+    while (pendingRows.length > 0) {
+      if (signal?.aborted) throw new Error('aborted');
+      const batch = pendingRows.splice(0, 500);
+      let { error } = await supabase
+        .from('chameleon_cache')
+        .upsert(batch, { onConflict: 'dot_number' });
+      if (error) {
+        console.warn(`[CENSUS-CACHE] Upsert error (${error.message}), retrying batch…`);
+        const retry = await supabase
+          .from('chameleon_cache')
+          .upsert(batch, { onConflict: 'dot_number' });
+        if (retry.error) {
+          console.error(`[CENSUS-CACHE] Retry failed: ${retry.error.message}`);
+          errors += batch.length;
+          continue;
+        }
+      }
+      updated += batch.length;
+    }
+  }
+
   async function streamCensusCsv() {
     if (signal?.aborted) throw new Error('aborted');
     const url = `${SOCRATA_BASE}/${CC_DS}.csv?${new URLSearchParams({
       '$select': CC_SELECT,
       '$limit':  CC_LIMIT,
     })}`;
-    const res = await socrataFetch(url, {
-      mode: 'cron', timeoutMs: 600_000, tag: '[CENSUS-CACHE]', label: 'full CSV stream',
+    // Use plain fetch with 60s connection timeout; idle timeout is per-read below
+    const res = await fetch(url, {
+      headers: socrataHeaders(),
+      signal: AbortSignal.timeout(IDLE_TIMEOUT),  // connection timeout only
     });
-    // Stream the body chunk-by-chunk to keep memory low (~335 MB on wire,
-    // but only one chunk + partial line buffer in memory at a time).
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    // Stream the body chunk-by-chunk to keep memory low
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let partial = '';
+    let lastLogScanned = 0;
     while (true) {
       if (signal?.aborted) throw new Error('aborted');
-      const { done, value } = await reader.read();
+      // Idle timeout: abort if no chunk arrives within IDLE_TIMEOUT
+      const idleRace = Promise.race([
+        reader.read(),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('idle timeout: no data for 60s')), IDLE_TIMEOUT)
+        ),
+      ]);
+      const { done, value } = await idleRace;
       if (done) break;
       partial += decoder.decode(value, { stream: true });
       const lines = partial.split('\n');
       partial = lines.pop();  // keep incomplete last line
       for (const line of lines) processCsvLine(line);
+      // Flush upserts in 500-row batches as matches arrive
+      if (pendingRows.length >= 500) await flushPendingRows();
       const rss = process.memoryUsage().rss;
       if (rss > peakRss) peakRss = rss;
-      if (scanned > 0 && scanned % 500000 < lines.length) {
-        console.log(`[CENSUS-CACHE] ${scanned} rows scanned, ${matched} matched, RSS ${Math.round(rss / 1048576)} MB`);
+      if (scanned > 0 && scanned - lastLogScanned >= 500000) {
+        const elapsed = (Date.now() - t0) / 1000;
+        const rowsPerSec = Math.round(scanned / elapsed);
+        console.log(`[CENSUS-CACHE] ${scanned} rows scanned, ${matched} matched, ${rowsPerSec} rows/s, RSS ${Math.round(rss / 1048576)} MB`);
+        lastLogScanned = scanned;
       }
     }
     // Process any trailing partial line
     if (partial.trim()) processCsvLine(partial);
+    // Flush remaining rows
+    await flushAllRows();
   }
 
   let streamOk = true;
   try {
     await streamCensusCsv();
   } catch (e) {
-    console.warn(`[CENSUS-CACHE] Stream attempt 1 failed after ${scanned} rows: ${e.message}, retrying…`);
-    scanned = 0; matched = 0; upsertRows.length = 0;
+    console.warn(`[CENSUS-CACHE] Stream attempt 1 failed after ${scanned} rows: ${e.message}`);
+    // Flush any rows matched so far before retrying
+    await flushAllRows();
+    console.log(`[CENSUS-CACHE] Saved ${updated} rows from attempt 1, retrying for ${dotSet.size - matchedDots.size} unmatched DOTs…`);
+    // Reset scan counters but keep matchedDots (already upserted)
+    scanned = 0;
     try {
       await streamCensusCsv();
     } catch (e2) {
       console.warn(`[CENSUS-CACHE] Stream attempt 2 failed after ${scanned} rows: ${e2.message}`);
+      await flushAllRows();
       streamOk = false;
     }
   }
 
   const streamElapsed = ((Date.now() - t0) / 1000).toFixed(1);
-  console.log(`[CENSUS-CACHE] Stream: ${scanned} scanned, ${matched} matched in ${streamElapsed}s`);
+  console.log(`[CENSUS-CACHE] Stream: ${scanned} scanned, ${matched} matched, ${updated} upserted in ${streamElapsed}s`);
 
   // Fallback: per-DOT queries ONLY when stream failed partway through.
   // When the stream completed fully, unmatched DOTs simply have no census row.
-  const foundDots = new Set(upsertRows.map(r => r.dot_number));
-  const missingDots = dots.filter(d => !foundDots.has(d));
+  const missingDots = dots.filter(d => !matchedDots.has(d));
 
   if (!streamOk && missingDots.length > 0) {
     console.log(`[CENSUS-CACHE] Fallback: ${missingDots.length} DOTs not in stream, querying per-DOT`);
@@ -2421,7 +2491,7 @@ export async function refreshCensusCache(supabase, { signal } = {}) {
         const rows = await res.json();
         if (!Array.isArray(rows) || !rows.length) continue;  // no census row
         const self = rows[0];
-        upsertRows.push({
+        pendingRows.push({
           dot_number: dot,
           pulled_at: new Date().toISOString(),
           result: {
@@ -2433,6 +2503,7 @@ export async function refreshCensusCache(supabase, { signal } = {}) {
               ? `${self.phy_street}, ${self.phy_city}, ${self.phy_state}` : null,
           },
         });
+        matchedDots.add(dot);
       } catch (e) {
         errors++;
       }
@@ -2440,35 +2511,14 @@ export async function refreshCensusCache(supabase, { signal } = {}) {
     }
   }
 
-  // Batch upsert (500 rows per call, one retry on failure — same as REVOKE)
-  let updated = 0;
-  for (let b = 0; b < upsertRows.length; b += 500) {
-    if (signal?.aborted) throw new Error('aborted');
-    const batch = upsertRows.slice(b, b + 500);
-    let { error } = await supabase
-      .from('chameleon_cache')
-      .upsert(batch, { onConflict: 'dot_number' });
-    if (error) {
-      console.warn(`[CENSUS-CACHE] Upsert error at offset ${b} (${error.message}), retrying batch…`);
-      const retry = await supabase
-        .from('chameleon_cache')
-        .upsert(batch, { onConflict: 'dot_number' });
-      if (retry.error) {
-        console.error(`[CENSUS-CACHE] Retry failed at offset ${b}: ${retry.error.message}`);
-        errors += batch.length;
-        continue;
-      }
-      console.log(`[CENSUS-CACHE] Retry succeeded at offset ${b}`);
-    }
-    updated += batch.length;
-  }
+  // Flush any remaining rows (from fallback)
+  await flushAllRows();
 
-  const fallbackCount = !streamOk ? missingDots.length : 0;
-  const noRow = dots.length - upsertRows.length;
+  const noRow = dots.length - matchedDots.size;
   const totalElapsed = ((Date.now() - t0) / 1000).toFixed(1);
   const finalRss = process.memoryUsage().rss;
   if (finalRss > peakRss) peakRss = finalRss;
-  console.log(`[CENSUS-CACHE] Done — ${scanned} scanned, ${matched} matched, ${updated} upserted, ${fallbackCount} fallback, ${errors} errors, ${noRow} no census row`);
+  console.log(`[CENSUS-CACHE] Done — ${matched} matched, ${updated} upserted, ${!streamOk ? missingDots.length : 0} fallback, ${errors} errors, ${noRow} no census row`);
   console.log(`[CENSUS-CACHE] Runtime: ${totalElapsed}s, peak RSS: ${Math.round(peakRss / 1048576)} MB`);
   if (errors > 0) throw new Error(`${errors} errors during census cache refresh`);
 }
