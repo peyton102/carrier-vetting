@@ -79,8 +79,8 @@ export const DEFAULT_SETTINGS = {
   reinstatementAction: 'hold',
   // ── Contract-only authority ────────────────────────────────────────────
   // Carrier has contract authority but no active common authority.
-  // 'reject' = RED (no override), 'hold' = YELLOW (manager review)
-  contractOnlyAction: 'reject',
+  // 'allow' = treat contract as valid (no flag), 'hold' = YELLOW, 'reject' = RED
+  contractOnlyAction: 'allow',
   // ── Broker authority (double-brokering risk) ───────────────────────────
   // Carrier also holds active or pending FMCSA broker authority.
   // 'reject' = RED (no override), 'hold' = YELLOW (manager review)
@@ -616,8 +616,8 @@ export function runVettingRules(d, cfg = DEFAULT_SETTINGS) {
   }
 
   // Contract-only authority — no active common authority (checked via raw codes, not label)
-  if (d.contractOnlyAuthority) {
-    const msg = 'Carrier has contract authority only, no active common authority. Common authority required.';
+  if (d.contractOnlyAuthority && cfg.contractOnlyAction !== 'allow') {
+    const msg = 'Carrier has contract authority only, no active common authority.';
     if (cfg.contractOnlyAction === 'reject') {
       red.push(msg);
     } else {

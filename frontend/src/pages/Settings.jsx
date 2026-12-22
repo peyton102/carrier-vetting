@@ -238,14 +238,15 @@ export default function Settings({ settings, onSave }) {
           </p>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px 20px' }}>
             <div>
-              <label style={s.label}>Contract-Only Authority</label>
+              <label style={s.label}>Contract-only authority (no common)</label>
               <select
-                value={form.contractOnlyAction ?? 'reject'}
+                value={form.contractOnlyAction ?? 'allow'}
                 onChange={e => set('contractOnlyAction', e.target.value)}
                 style={s.select}
               >
-                <option value="reject">Reject (automatic disqualification)</option>
+                <option value="allow">Allow (treat same as common authority)</option>
                 <option value="hold">Hold for manager review</option>
+                <option value="reject">Reject (automatic disqualification)</option>
               </select>
             </div>
             <div>

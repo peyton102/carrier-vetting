@@ -41,6 +41,11 @@
   },
   "2123265": {
     "name": "BROTHERS TRANSPORT LLC",
+    "no-sw": { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"], "pdfNotContains": ["SaferWatch", "contract authority only"] },
+    "sw":    { "verdict": "APPROVE", "keyReasons": ["All vetting criteria met"], "pdfNotContains": ["contract authority only"] }
+  },
+  "2123265_reject": {
+    "name": "BROTHERS TRANSPORT LLC (contract-only action=reject)",
     "no-sw": { "verdict": "REJECT", "keyReasons": ["contract authority only"], "pdfNotContains": ["SaferWatch"] },
     "sw":    { "verdict": "REJECT", "keyReasons": ["contract authority only"] }
   },

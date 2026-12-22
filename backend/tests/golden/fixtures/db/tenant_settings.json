@@ -32,7 +32,7 @@
   "drivers_per_truck_max": 3,
   "insurer_churn_threshold": 3,
   "safety_rating_conditional_action": "reject",
-  "contract_only_action": "reject",
+  "contract_only_action": "allow",
   "broker_authority_action": "reject",
   "timezone": "America/New_York"
 }

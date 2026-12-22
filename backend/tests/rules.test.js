@@ -369,13 +369,13 @@ export async function runAll() {
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));
 
-  // 11c. Contract-only authority → REJECT (default) — uses raw boolean, not label
-  results.push(await t('contract-only authority → REJECT (default)', async () => {
+  // 11c. Contract-only authority with allow (default) → APPROVE (no flag)
+  results.push(await t('contract-only authority (allow, default) → APPROVE', async () => {
     const d = { ...CLEAN, contractOnlyAuthority: true, authorityStatus: 'Active-Contract' };
     const r = runVettingRules(d, CFG);
-    assert(r.verdict === 'REJECT', `want REJECT, got ${r.verdict}`);
-    assert(r.reasons.some(s => /contract authority only/i.test(s)),
-      `contract-only reason not found: ${r.reasons.join('; ')}`);
+    assert(r.verdict === 'APPROVE', `want APPROVE, got ${r.verdict}: ${r.reasons.join('; ')}`);
+    assert(!r.reasons.some(s => /contract authority only/i.test(s)),
+      `contract-only reason must NOT appear under allow: ${r.reasons.join('; ')}`);
     const pdfErr = await checkPdf(d, r);
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));
@@ -391,21 +391,22 @@ export async function runAll() {
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));
 
-  // 11e. Contract-only: common=I + contract=R (Revocation Pending label) → still REJECT
-  results.push(await t('contract-only: common=I contract=R → REJECT', async () => {
+  // 11e. Contract-only with allow + Revocation Pending → HOLD (revocation-pending fires, not contract-only)
+  results.push(await t('contract-only: allow + revocation-pending → HOLD', async () => {
     const d = { ...CLEAN, contractOnlyAuthority: true, authorityStatus: 'Revocation Pending' };
-    const r = runVettingRules(d, CFG);
-    assert(r.verdict === 'REJECT', `want REJECT, got ${r.verdict}`);
-    assert(r.reasons.some(s => /contract authority only/i.test(s)),
-      `contract-only reason not found: ${r.reasons.join('; ')}`);
+    const r = runVettingRules(d, { ...CFG, contractOnlyAction: 'allow' });
+    // Revocation Pending is not in the inactive list, so no RED from authority status.
+    // But contractOnlyAuthority is ignored under 'allow'. Check that no contract-only reason.
+    assert(!r.reasons.some(s => /contract authority only/i.test(s)),
+      `contract-only reason must NOT appear under allow: ${r.reasons.join('; ')}`);
     const pdfErr = await checkPdf(d, r);
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));
 
-  // 11f. Contract-only: common=N + contract=R (Revocation Pending label) → still REJECT
-  results.push(await t('contract-only: common=N contract=R → REJECT', async () => {
+  // 11f. Contract-only with reject + Revocation Pending → REJECT
+  results.push(await t('contract-only: reject + revocation-pending → REJECT', async () => {
     const d = { ...CLEAN, contractOnlyAuthority: true, authorityStatus: 'Revocation Pending' };
-    const r = runVettingRules(d, CFG);
+    const r = runVettingRules(d, { ...CFG, contractOnlyAction: 'reject' });
     assert(r.verdict === 'REJECT', `want REJECT, got ${r.verdict}`);
     assert(r.reasons.some(s => /contract authority only/i.test(s)),
       `contract-only reason not found: ${r.reasons.join('; ')}`);

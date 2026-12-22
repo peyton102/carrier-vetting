@@ -398,13 +398,15 @@ function buildChameleonResponse(dot) {
 
 function createFetchMock(dot, fixtureDir) {
   const fDir = fixtureDir || dot;
-  const carrier        = loadFixture(fDir, 'carrier.json');
-  const authority      = loadFixture(fDir, 'authority.json');
-  const dockets        = loadFixture(fDir, 'dockets.json');
-  const saferHtml      = loadFixture(fDir, 'safer.html');
-  const insurActive    = loadFixture(fDir, 'insurance_active.json');
-  const insurHistory   = loadFixture(fDir, 'insurance_history.json');
-  const authHist       = loadFixture(fDir, 'auth_history.json');
+  // Fallback: load from variant dir, then base DOT dir
+  const lf = (name) => loadFixture(fDir, name) ?? loadFixture(dot, name);
+  const carrier        = lf('carrier.json');
+  const authority      = lf('authority.json');
+  const dockets        = lf('dockets.json');
+  const saferHtml      = lf('safer.html');
+  const insurActive    = lf('insurance_active.json');
+  const insurHistory   = lf('insurance_history.json');
+  const authHist       = lf('auth_history.json');
 
   return async function mockFetch(url) {
     const u = typeof url === 'string' ? url : url.toString();
@@ -504,7 +506,7 @@ async function runPipeline(dot, mode, fixtureDir, opts = {}) {
   globalThis.fetch = mockFetch;
 
   // Freeze time to fixture capture date
-  const meta = loadFixture(fixtureDir || dot, 'capture_meta.json');
+  const meta = loadFixture(fixtureDir || dot, 'capture_meta.json') ?? loadFixture(dot, 'capture_meta.json');
   const capturedAt = meta?.capturedAt || '2026-11-24T12:00:00Z';
   freezeDate(capturedAt);
 
@@ -512,7 +514,7 @@ async function runPipeline(dot, mode, fixtureDir, opts = {}) {
   // When the nightly AUTH-CACHE load succeeded, a cache miss means "no records" —
   // the mock supabase provides a fresh daily_load_status so the code short-circuits.
   if (!opts.authCacheOpts) {
-    const ahFixture = loadFixture(fixtureDir || dot, 'auth_history.json');
+    const ahFixture = loadFixture(fixtureDir || dot, 'auth_history.json') ?? loadFixture(dot, 'auth_history.json');
     const ahEmpty = !ahFixture || (Array.isArray(ahFixture) && ahFixture.length === 0) || ahFixture._error;
     if (ahEmpty) opts.authCacheOpts = { supabase: buildAuthCacheSupaMock(capturedAt) };
   }
@@ -567,7 +569,7 @@ async function runPipeline(dot, mode, fixtureDir, opts = {}) {
     // 5. SaferWatch response (SW mode only — parse saved XML)
     let sw = null;
     if (mode === 'sw') {
-      const swXml = loadFixture(fixtureDir || dot, 'saferwatch.xml');
+      const swXml = loadFixture(fixtureDir || dot, 'saferwatch.xml') ?? loadFixture(dot, 'saferwatch.xml');
       sw = parseSaferWatchXml(swXml);
     }
 
@@ -636,8 +638,9 @@ async function runPipeline(dot, mode, fixtureDir, opts = {}) {
     // 9b. Simulate /run: stamp server's fieldSources into carrierData (same as vetting.js)
     carrierData._fieldSources = fieldSources;
 
-    // 10. Run rules with precision-transportation settings
-    const result = runVettingRules(carrierData, CFG);
+    // 10. Run rules with precision-transportation settings (or per-variant override)
+    const cfg = opts.settingsOverride ? { ...CFG, ...opts.settingsOverride } : CFG;
+    const result = runVettingRules(carrierData, cfg);
 
     // Stash notes (same as /run)
     if (result.notes?.length) carrierData._notes = result.notes;
@@ -658,7 +661,7 @@ async function runPipeline(dot, mode, fixtureDir, opts = {}) {
         override:     null,
         generatedAt:  new Date(),
         recordId:     '00000000-0000-0000-0000-golden000001',
-        settings:     CFG,
+        settings:     cfg,
         brokerName:   'Golden Test Brokerage',
         fieldSources: carrierData._fieldSources ?? {},
         timesUsed:    0,
@@ -853,7 +856,9 @@ export default async function goldenTests() {
     for (const mode of ['no-sw', 'sw']) {
       const name = `DOT ${variantDir} [${mode}]`;
       try {
-        const actual = await runPipeline(baseDot, mode, variantDir);
+        // Load per-variant settings overrides if present
+        const settingsOverride = loadFixture(variantDir, 'settings_override.json') || undefined;
+        const actual = await runPipeline(baseDot, mode, variantDir, { settingsOverride });
 
         if (actual.error) {
           results.push({ name, pass: false, error: actual.error });

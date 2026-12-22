@@ -1367,10 +1367,24 @@ export async function runPostRefreshChecks(supabase, { signal } = {}) {
         // Specific alerts for high-risk authority changes
         const prevParts = (item.last_authority_status || '').split('/');
         const curParts  = curAuthority.split('/');
-        const [prevCommon, , , prevBroker] = prevParts;
-        const [curCommon,  , , curBroker]  = curParts;
+        const [prevCommon, prevContract, , prevBroker] = prevParts;
+        const [curCommon,  curContract,  , curBroker]  = curParts;
+        // Common authority lost: only alert if contract-only is not allowed,
+        // OR if ALL operating authority is gone (no contract either).
         if (prevCommon === 'A' && curCommon !== 'A') {
-          issues.push('Carrier lost active common authority — contract-only carriers not accepted');
+          const { settings: tenantSettings } = await getTenantInfo(item.tenant_id);
+          const contractStillActive = ['A', 'R'].includes(curContract);
+          if (tenantSettings.contractOnlyAction === 'allow' && contractStillActive) {
+            // Contract authority still active and tenant allows contract-only — no alert
+          } else {
+            issues.push('Carrier lost active common authority — review required');
+          }
+        }
+        // Alert if ALL operating authority lost (neither common nor contract active)
+        if (['A', 'R'].includes(prevCommon) || ['A', 'R'].includes(prevContract)) {
+          if (!['A', 'R'].includes(curCommon) && !['A', 'R'].includes(curContract)) {
+            issues.push('Carrier lost ALL operating authority — cannot operate legally');
+          }
         }
         if (!['A', 'R'].includes(prevBroker) && ['A', 'R'].includes(curBroker)) {
           issues.push('Carrier gained broker authority (double-brokering risk) — carriers with broker authority not accepted');

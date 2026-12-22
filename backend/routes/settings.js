@@ -59,7 +59,7 @@ router.put('/', async (req, res, next) => {
       mcs150_change_days:                        clamp(b.mcs150ChangeDays, D.mcs150ChangeDays, 1, 365),
       mcs150_change_action:                      oneOf(b.mcs150ChangeAction, D.mcs150ChangeAction, ['hold', 'note', 'off']),
       reinstatement_action:                      oneOf(b.reinstatementAction, D.reinstatementAction, ['hold', 'note']),
-      contract_only_action:                      oneOf(b.contractOnlyAction,    D.contractOnlyAction,    ['reject', 'hold']),
+      contract_only_action:                      oneOf(b.contractOnlyAction,    D.contractOnlyAction,    ['allow', 'hold', 'reject']),
       broker_authority_action:                   oneOf(b.brokerAuthorityAction, D.brokerAuthorityAction, ['reject', 'hold']),
       timezone:                                   validTz(b.timezone, D.timezone),
       updated_at:                                new Date().toISOString(),
