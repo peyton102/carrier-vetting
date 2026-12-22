@@ -11,13 +11,16 @@ async function t(name, fn) {
   catch (e) { return { name, pass: false, error: e.message }; }
 }
 
-// ── Geoapify fixtures ────────────────────────────────────────────────────────
+// ── Geoapify fixtures (real Geoapify autocomplete response shape) ────────────
+// Geoapify returns GeoJSON: { features: [{ properties: { ... } }] }
+// Each properties object has: lat, lon, housenumber, street, city, state_code,
+// state, postcode, country, country_code, formatted, etc.
 
-// Real captured Geoapify response for "6959 perch hammock"
-const GEOAPIFY_RESULT_PERCH = {
+// Real captured Geoapify properties for "6959 perch hammock"
+const GEOAPIFY_PROPS_PERCH = {
   datasource: { sourcename: 'openstreetmap', attribution: '© OpenStreetMap contributors' },
   housenumber: '6959', street: 'Perch Hammock Loop',
-  city: 'Groveland', county: 'Lake County', state: 'Florida',
+  city: 'Groveland', county: 'Lake County', state: 'Florida', state_code: 'FL',
   postcode: '34736', country: 'United States of America',
   country_code: 'us',
   lat: 28.6034043, lon: -81.841347,
@@ -26,25 +29,30 @@ const GEOAPIFY_RESULT_PERCH = {
   rank: { popularity: 7.76, confidence: 1 },
 };
 
-const GEOAPIFY_RESULT_NON_US = {
+const GEOAPIFY_PROPS_NON_US = {
   housenumber: '10', street: 'Downing Street',
   city: 'London', state: 'England', postcode: 'SW1A 2AA',
   country: 'United Kingdom', country_code: 'gb',
   lat: 51.5034, lon: -0.1276,
 };
 
-const GEOAPIFY_RESULT_PARTIAL = {
+const GEOAPIFY_PROPS_PARTIAL = {
   name: 'Brooklyn',
   country: 'United States of America', country_code: 'us',
   lat: 40.6782, lon: -73.9442,
 };
 
-const GEOAPIFY_RESULT_DALLAS = {
+const GEOAPIFY_PROPS_DALLAS = {
   housenumber: '123', street: 'Main St',
-  city: 'Dallas', state: 'Texas', postcode: '75201',
+  city: 'Dallas', state: 'Texas', state_code: 'TX', postcode: '75201',
   country: 'United States of America', country_code: 'us',
   lat: 32.7767, lon: -96.797,
 };
+
+// Helper: wrap properties in GeoJSON feature format
+function geojson(...propsArr) {
+  return { type: 'FeatureCollection', features: propsArr.map(p => ({ type: 'Feature', properties: p })) };
+}
 
 export async function runAll() {
   const results = [];
@@ -52,15 +60,15 @@ export async function runAll() {
   // ── 1–8: Geoapify response parsing ────────────────────────────────────────
 
   results.push(await t('geoapify: parseGeoapifyResults — valid US result → 1 result', () => {
-    const json = { results: [GEOAPIFY_RESULT_DALLAS] };
+    const json = geojson(GEOAPIFY_PROPS_DALLAS);
     const out = parseGeoapifyResults(json);
     assert(out.length === 1, `expected 1, got ${out.length}`);
     assert(out[0].lat === 32.7767, `lat should be 32.7767, got ${out[0].lat}`);
     assert(out[0].lng === -96.797, `lng should be -96.797, got ${out[0].lng}`);
   }));
 
-  results.push(await t('geoapify: parseGeoapifyResults — empty results → []', () => {
-    const out = parseGeoapifyResults({ results: [] });
+  results.push(await t('geoapify: parseGeoapifyResults — empty features → []', () => {
+    const out = parseGeoapifyResults({ features: [] });
     assert(out.length === 0, 'should be empty');
   }));
 
@@ -71,32 +79,33 @@ export async function runAll() {
   }));
 
   results.push(await t('geoapify: parseGeoapifyResults — filters non-US results', () => {
-    const json = { results: [GEOAPIFY_RESULT_DALLAS, GEOAPIFY_RESULT_NON_US] };
+    const json = geojson(GEOAPIFY_PROPS_DALLAS, GEOAPIFY_PROPS_NON_US);
     const out = parseGeoapifyResults(json);
     assert(out.length === 1, `should filter to 1 US result, got ${out.length}`);
     assert(out[0].city === 'Dallas', 'surviving result should be Dallas');
   }));
 
   results.push(await t('geoapify: parseGeoapifyResults — limits to 5 results', () => {
-    const many = Array.from({ length: 10 }, () => ({ ...GEOAPIFY_RESULT_DALLAS }));
-    const out = parseGeoapifyResults({ results: many });
+    const many = Array.from({ length: 10 }, () => ({ ...GEOAPIFY_PROPS_DALLAS }));
+    const out = parseGeoapifyResults(geojson(...many));
     assert(out.length === 5, `should cap at 5, got ${out.length}`);
   }));
 
   results.push(await t('geoapify: parseGeoapifyResult — extracts lat/lng (lon→lng)', () => {
-    const s = parseGeoapifyResult(GEOAPIFY_RESULT_DALLAS);
+    const s = parseGeoapifyResult(GEOAPIFY_PROPS_DALLAS);
     assert(s.lat === 32.7767, `lat wrong: ${s.lat}`);
     assert(s.lng === -96.797, `lng wrong: ${s.lng}`);
   }));
 
-  results.push(await t('geoapify: parseGeoapifyResult — builds display_name from parts', () => {
-    const s = parseGeoapifyResult(GEOAPIFY_RESULT_DALLAS);
-    assert(s.display_name === '123 Main St, Dallas, Texas, 75201',
+  results.push(await t('geoapify: parseGeoapifyResult — builds display_name from state_code', () => {
+    const s = parseGeoapifyResult(GEOAPIFY_PROPS_DALLAS);
+    assert(s.display_name === '123 Main St, Dallas, TX, 75201',
       `display_name wrong: ${s.display_name}`);
+    assert(s.state === 'TX', `state should be TX (from state_code), got ${s.state}`);
   }));
 
   results.push(await t('geoapify: parseGeoapifyResult — handles missing properties gracefully', () => {
-    const s = parseGeoapifyResult(GEOAPIFY_RESULT_PARTIAL);
+    const s = parseGeoapifyResult(GEOAPIFY_PROPS_PARTIAL);
     assert(s.display_name === 'Brooklyn', `expected partial display, got: ${s.display_name}`);
     assert(s.city === null, 'missing city should be null');
     assert(s.state === null, 'missing state should be null');
@@ -105,13 +114,12 @@ export async function runAll() {
 
   // ── countrycode filter (fail→pass: uses ISO country_code, not country name)
 
-  results.push(await t('geoapify: US filter uses country_code, not country name (fail→pass)', () => {
-    // Real Geoapify result: country_code is 'us' (lowercase).
-    // Filter must be case-insensitive.
-    const json = { results: [GEOAPIFY_RESULT_PERCH] };
+  results.push(await t('geoapify: US filter uses country_code lowercase (fail→pass)', () => {
+    // Real Geoapify feature: country_code is 'us' (lowercase).
+    const json = geojson(GEOAPIFY_PROPS_PERCH);
     const out = parseGeoapifyResults(json);
     assert(out.length === 1,
-      `country_code filter must match US result (lowercase 'us'), got ${out.length}`);
+      `country_code filter must match US feature (lowercase 'us'), got ${out.length}`);
     assert(out[0].display_name.includes('6959 Perch Hammock Loop'),
       `display_name: ${out[0].display_name}`);
   }));
@@ -119,7 +127,7 @@ export async function runAll() {
   // ── Real Geoapify house address (housenumber + street) ─────────────────────
 
   results.push(await t('geoapify: house result — display_name includes housenumber + street', () => {
-    const out = parseGeoapifyResults({ results: [GEOAPIFY_RESULT_PERCH] });
+    const out = parseGeoapifyResults(geojson(GEOAPIFY_PROPS_PERCH));
     assert(out.length === 1, `expected 1 result, got ${out.length}`);
     assert(out[0].display_name.includes('6959 Perch Hammock Loop'),
       `display_name must include street: ${out[0].display_name}`);
@@ -129,18 +137,20 @@ export async function runAll() {
     assert(out[0].lng === -81.841347, `lng wrong: ${out[0].lng}`);
   }));
 
-  results.push(await t('geoapify: type "6959 perch hammock" → suggestion with street renders', () => {
-    const query = '6959 perch hammock';
-    assert(query.length >= 4, 'query passes min-length check');
-    const json = { results: [GEOAPIFY_RESULT_PERCH] };
+  results.push(await t('geoapify: "6959 Perch Hammock Loop, Groveland, FL 34736" → 1 suggestion with lat/lon', () => {
+    const json = geojson(GEOAPIFY_PROPS_PERCH);
     const suggestions = parseGeoapifyResults(json);
-    assert(suggestions.length > 0, 'must have at least one suggestion (dropdown renders)');
-    assert(suggestions[0].display_name.includes('6959'),
-      `suggestion must show house number, got: ${suggestions[0].display_name}`);
-    assert(suggestions[0].display_name.includes('Perch Hammock'),
-      `suggestion must show street name, got: ${suggestions[0].display_name}`);
-    assert(typeof suggestions[0].lat === 'number' && typeof suggestions[0].lng === 'number',
-      'suggestion must have numeric lat/lng for pickSuggestion');
+    assert(suggestions.length === 1, `expected 1 suggestion, got ${suggestions.length}`);
+    assert(suggestions[0].display_name.includes('6959 Perch Hammock Loop'),
+      `must show street: ${suggestions[0].display_name}`);
+    assert(suggestions[0].display_name.includes('Groveland'),
+      `must show city: ${suggestions[0].display_name}`);
+    assert(suggestions[0].display_name.includes('FL'),
+      `must show state_code FL: ${suggestions[0].display_name}`);
+    assert(suggestions[0].display_name.includes('34736'),
+      `must show postcode: ${suggestions[0].display_name}`);
+    assert(suggestions[0].lat === 28.6034043, `lat: ${suggestions[0].lat}`);
+    assert(suggestions[0].lng === -81.841347, `lng: ${suggestions[0].lng}`);
   }));
 
   // ── 12–17: Autocomplete query validation logic ─────────────────────────────

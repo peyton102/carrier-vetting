@@ -18,35 +18,41 @@ const GEOAPIFY_TIMEOUT_MS = 5000;
 const lastCall = new Map();
 
 /**
- * Parse a single Geoapify result into a flat suggestion object.
+ * Parse a single Geoapify feature's properties into a flat suggestion object.
+ * Geoapify properties: { lat, lon, housenumber, street, city, state_code,
+ *                        postcode, country_code, formatted, ... }
  */
-export function parseGeoapifyResult(r) {
-  const lat = r.lat;
-  const lng = r.lon;
-  const streetParts = [r.housenumber, r.street].filter(Boolean);
-  const streetLine = streetParts.join(' ') || r.name || null;
-  const parts = [streetLine, r.city, r.state, r.postcode].filter(Boolean);
+export function parseGeoapifyResult(p) {
+  const lat = p.lat;
+  const lng = p.lon;
+  const streetParts = [p.housenumber, p.street].filter(Boolean);
+  const streetLine = streetParts.join(' ') || p.name || null;
+  const state = p.state_code || p.state || null;
+  const parts = [streetLine, p.city, state, p.postcode].filter(Boolean);
   return {
     lat,
     lng,
     display_name: parts.join(', '),
     name: streetLine,
-    city: r.city || null,
-    state: r.state || null,
-    postcode: r.postcode || null,
-    country: r.country || null,
+    city: p.city || null,
+    state,
+    postcode: p.postcode || null,
+    country: p.country || null,
   };
 }
 
 /**
- * Parse the full Geoapify response JSON into an array of US-only suggestions.
+ * Parse the full Geoapify GeoJSON response into an array of US-only suggestions.
+ * Geoapify autocomplete returns { features: [{ properties: { ... } }] }.
  * Filters by ISO country_code (not locale-dependent country name).
  * Returns at most 5 results.
  */
 export function parseGeoapifyResults(json) {
-  if (!json?.results?.length) return [];
-  return json.results
-    .filter(r => (r.country_code || '').toUpperCase() === 'US')
+  const features = json?.features;
+  if (!Array.isArray(features) || !features.length) return [];
+  return features
+    .map(f => f.properties)
+    .filter(p => p && (p.country_code || '').toLowerCase() === 'us')
     .slice(0, 5)
     .map(parseGeoapifyResult);
 }
@@ -89,9 +95,9 @@ router.get('/autocomplete', async (req, res) => {
       return res.status(502).json({ error: `Geoapify returned ${resp.status}` });
     }
     const json = await resp.json();
-    const totalResults = json?.results?.length || 0;
+    const totalFeatures = json?.features?.length || 0;
     const results = parseGeoapifyResults(json);
-    console.log(`[GEOCODE] q="${q.trim()}" — Geoapify ${resp.status}, ${totalResults} results, ${results.length} after US filter`);
+    console.log(`[GEOCODE] q="${q.trim()}" — Geoapify ${resp.status}, ${totalFeatures} features, ${results.length} after US filter`);
     return res.json(results);
   } catch (err) {
     const cause = err.cause || {};
