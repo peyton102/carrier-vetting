@@ -2522,3 +2522,215 @@ export async function refreshCensusCache(supabase, { signal, _idleTimeoutMs = 60
   console.log(`[CENSUS-CACHE] Runtime: ${totalElapsed}s, peak RSS: ${Math.round(peakRss / 1048576)} MB`);
   if (errors > 0) throw new Error(`${errors} errors during census cache refresh`);
 }
+
+// ── Census contacts refresh ─────────────────────────────────────────────────
+// Streams full FMCSA Company Census (az4n-8mr2, ~4.5M rows) into census_contacts
+// table with pre-normalized columns for indexed chameleon linkage searches.
+// Diff-only: reads existing rows in batches and only upserts changed/new rows.
+
+function normText(s)   { return (s ?? '').trim().toUpperCase().replace(/\s+/g, ' '); }
+function normPhone(s)  { return (s ?? '').replace(/\D/g, ''); }
+
+function parseCsvLine(line) {
+  const fields = [];
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] === '"') {
+      let j = i + 1;
+      while (j < line.length) {
+        if (line[j] === '"') {
+          if (j + 1 < line.length && line[j + 1] === '"') { j += 2; continue; }
+          break;
+        }
+        j++;
+      }
+      fields.push(line.slice(i + 1, j).replace(/""/g, '"'));
+      i = j + 1;
+      if (i < line.length && line[i] === ',') i++;
+    } else {
+      let j = line.indexOf(',', i);
+      if (j === -1) j = line.length;
+      fields.push(line.slice(i, j));
+      i = j + 1;
+    }
+  }
+  return fields;
+}
+
+const CC_CONTACTS_SELECT = 'dot_number,legal_name,status_code,safety_rating,mcs150_date,phone,email_address,phy_street,phy_city,phy_state,company_officer_1,company_officer_2';
+
+export async function refreshCensusContacts(supabase, { signal, _idleTimeoutMs = 60_000 } = {}) {
+  console.log('[CENSUS-CONTACTS] Starting census contacts refresh…');
+  const t0 = Date.now();
+  const jobLoadedAt = new Date().toISOString();
+
+  let scanned = 0, totalNew = 0, totalChanged = 0, totalUnchanged = 0, errors = 0, peakRss = 0;
+  const BATCH = 1000;
+  let pendingRows = [];          // normalized rows awaiting diff+upsert
+
+  function buildRow(cols) {
+    // cols: dot_number,legal_name,status_code,safety_rating,mcs150_date,phone,
+    //       email_address,phy_street,phy_city,phy_state,company_officer_1,company_officer_2
+    const dot = parseInt(cols[0]?.trim(), 10);
+    if (!dot || isNaN(dot)) return null;
+    return {
+      dot_number:         dot,
+      legal_name:         cols[1] || null,
+      status_code:        cols[2] || null,
+      safety_rating:      cols[3] || null,
+      mcs150_date:        cols[4] || null,
+      phone:              cols[5] || null,
+      email_address:      cols[6] || null,
+      phy_street:         cols[7] || null,
+      phy_city:           cols[8] || null,
+      phy_state:          cols[9] || null,
+      company_officer_1:  cols[10] || null,
+      company_officer_2:  cols[11] || null,
+      phone_norm:         normPhone(cols[5])  || null,
+      email_norm:         normText(cols[6])   || null,
+      street_norm:        normText(cols[7])   || null,
+      city_norm:          normText(cols[8])   || null,
+      officer_1_norm:     normText(cols[10])  || null,
+      officer_2_norm:     normText(cols[11])  || null,
+      loaded_at:          jobLoadedAt,
+    };
+  }
+
+  // Diff keys: compare these fields to decide if a row changed
+  const DIFF_KEYS = [
+    'legal_name','status_code','safety_rating','mcs150_date',
+    'phone_norm','email_norm','street_norm','city_norm',
+    'officer_1_norm','officer_2_norm',
+  ];
+
+  async function diffAndUpsert(batch) {
+    if (!batch.length) return;
+    const dots = batch.map(r => r.dot_number);
+    const { data: existing, error: readErr } = await supabase
+      .from('census_contacts')
+      .select('dot_number,' + DIFF_KEYS.join(','))
+      .in('dot_number', dots);
+    if (readErr) {
+      console.warn(`[CENSUS-CONTACTS] Diff read error (${readErr.message}), upserting full batch`);
+      const { error } = await supabase.from('census_contacts').upsert(batch, { onConflict: 'dot_number' });
+      if (error) { console.error(`[CENSUS-CONTACTS] Upsert error: ${error.message}`); errors += batch.length; }
+      else totalChanged += batch.length;
+      return;
+    }
+    const existMap = new Map((existing || []).map(r => [r.dot_number, r]));
+    const toWrite = [];
+    for (const row of batch) {
+      const ex = existMap.get(row.dot_number);
+      if (!ex) { toWrite.push(row); totalNew++; continue; }
+      let changed = false;
+      for (const k of DIFF_KEYS) {
+        if ((ex[k] ?? null) !== (row[k] ?? null)) { changed = true; break; }
+      }
+      if (changed) { toWrite.push(row); totalChanged++; }
+      else { totalUnchanged++; }
+    }
+    if (toWrite.length > 0) {
+      const { error } = await supabase.from('census_contacts').upsert(toWrite, { onConflict: 'dot_number' });
+      if (error) {
+        console.error(`[CENSUS-CONTACTS] Upsert error: ${error.message}`);
+        errors += toWrite.length;
+        totalChanged -= toWrite.filter(r => existMap.has(r.dot_number)).length;
+        totalNew -= toWrite.filter(r => !existMap.has(r.dot_number)).length;
+      }
+    }
+  }
+
+  async function flushBatch() {
+    while (pendingRows.length >= BATCH) {
+      if (signal?.aborted) throw new Error('aborted');
+      const batch = pendingRows.splice(0, BATCH);
+      await diffAndUpsert(batch);
+    }
+  }
+
+  async function flushAll() {
+    while (pendingRows.length > 0) {
+      if (signal?.aborted) throw new Error('aborted');
+      const batch = pendingRows.splice(0, BATCH);
+      await diffAndUpsert(batch);
+    }
+  }
+
+  async function streamCensus() {
+    if (signal?.aborted) throw new Error('aborted');
+    const url = `${SOCRATA_BASE}/${CC_DS}.csv?${new URLSearchParams({
+      '$select': CC_CONTACTS_SELECT,
+      '$limit':  '5000000',
+    })}`;
+    const res = await fetch(url, {
+      headers: socrataHeaders(),
+      signal: AbortSignal.timeout(_idleTimeoutMs),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let partial = '';
+    let lastLogScanned = 0;
+
+    while (true) {
+      if (signal?.aborted) throw new Error('aborted');
+      const idleRace = Promise.race([
+        reader.read(),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('idle timeout: no data for 60s')), _idleTimeoutMs)
+        ),
+      ]);
+      const { done, value } = await idleRace;
+      if (done) break;
+      partial += decoder.decode(value, { stream: true });
+      const lines = partial.split('\n');
+      partial = lines.pop();
+      for (const line of lines) {
+        if (!line.trim() || line.startsWith('"dot_number"') || line.startsWith('dot_number')) continue;
+        scanned++;
+        const cols = parseCsvLine(line);
+        const row = buildRow(cols);
+        if (row) pendingRows.push(row);
+      }
+      if (pendingRows.length >= BATCH) await flushBatch();
+      const rss = process.memoryUsage().rss;
+      if (rss > peakRss) peakRss = rss;
+      if (scanned > 0 && scanned - lastLogScanned >= 500000) {
+        const elapsed = (Date.now() - t0) / 1000;
+        const rowsPerSec = Math.round(scanned / elapsed);
+        console.log(`[CENSUS-CONTACTS] ${scanned} scanned, ${totalNew + totalChanged} changed, ${totalUnchanged} unchanged, ${rowsPerSec} rows/s, RSS ${Math.round(rss / 1048576)} MB`);
+        lastLogScanned = scanned;
+      }
+    }
+    if (partial.trim() && !partial.startsWith('"dot_number"')) {
+      const cols = parseCsvLine(partial);
+      const row = buildRow(cols);
+      if (row) pendingRows.push(row);
+      scanned++;
+    }
+    await flushAll();
+  }
+
+  try {
+    await streamCensus();
+  } catch (e) {
+    console.warn(`[CENSUS-CONTACTS] Stream failed after ${scanned} rows: ${e.message}`);
+    await flushAll();
+    throw e;
+  }
+
+  const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
+  const finalRss = process.memoryUsage().rss;
+  if (finalRss > peakRss) peakRss = finalRss;
+  console.log(`[CENSUS-CONTACTS] Done — ${scanned} scanned, ${totalNew} new, ${totalChanged} changed, ${totalUnchanged} unchanged, ${errors} errors`);
+  console.log(`[CENSUS-CONTACTS] Runtime: ${elapsed}s, peak RSS: ${Math.round(peakRss / 1048576)} MB`);
+  if (errors > 0) throw new Error(`${errors} errors during census contacts refresh`);
+
+  // Update daily_load_status
+  const { error: dlsErr } = await supabase.from('daily_load_status').upsert(
+    [{ table_name: 'census_contacts', last_verified_at: new Date().toISOString() }],
+    { onConflict: 'table_name' }
+  );
+  if (dlsErr) console.error('[CENSUS-CONTACTS] daily_load_status upsert failed:', dlsErr.message);
+}

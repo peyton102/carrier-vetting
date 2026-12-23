@@ -1,14 +1,15 @@
 // GET /api/chameleon/:dot
 //
-// Checks FMCSA Company Census File (az4n-8mr2) for other carriers sharing the
-// vetting carrier's phone, email, physical address, or officer name, then
-// classifies each linked carrier as HOLD-worthy or informational.
+// Checks census_contacts (nightly mirror of FMCSA Company Census az4n-8mr2)
+// for other carriers sharing the vetting carrier's phone, email, physical
+// address, or officer name, then classifies each linked carrier as HOLD-worthy
+// or informational.  Zero live Socrata calls during vetting.
 //
 // HOLD if the linked carrier "went bad" AND the bad event is recent/still active:
 //   - OOS order              → oos_orders table         (daily mirror of p2mt-9ige)
 //   - Involuntary revocation → safer_revocations table  (daily mirror of sa6p-acbp)
 //   - Involuntary suspension → motus_suspensions table  (daily mirror of wb4f-neki)
-//   - Safety rating U or C   → az4n-8mr2 (live, from CC row already fetched)
+//   - Safety rating U or C   → census_contacts (from CC row already fetched)
 //   - Lapsed BIPD insurance  → insurance_cancellations  (daily mirror of FMCSA BMC-35)
 //
 // Tightened HOLD rule (isHoldWorthy):
@@ -23,76 +24,27 @@
 //   the vetting carrier's state, or shares phone, or shares street address.
 //
 // Cache: results stored in chameleon_cache for 24 h (same DOT vetted by many brokers
-//   = 1 Socrata lookup per day). Response includes pulledAt timestamp.
-// Retry: Socrata 429s retried up to 3× with 2s/4s backoff; persistent fail → notReviewed.
+//   = 1 lookup per day). Response includes pulledAt timestamp.
+// Census staleness: if census_contacts last_verified_at > 48 h → notReviewed.
 
 import express from 'express';
 import { createClient } from '@supabase/supabase-js';
 import { fetchSettings } from '../lib/settings.js';
-import { SOCRATA_BASE, socrataHeaders } from '../lib/socrata.js';
 
 const router = express.Router();
 
-const CC_DS = 'az4n-8mr2';  // Company Census File (live Socrata)
-// OOS orders, revocations, and suspensions are mirrored into Supabase daily by
-// monitor.js: p2mt-9ige → oos_orders | sa6p-acbp → safer_revocations | wb4f-neki → motus_suspensions
-
 const SHARED_SERVICE_THRESHOLD = 5;  // >5 sharing same value → shared service
+const MAX_CENSUS_AGE_MS = 48 * 60 * 60 * 1000;  // 48 h
 
 // Increment when the cache result shape changes (new fields added/removed) so stale
 // cache entries are automatically invalidated rather than served with missing fields.
-const CACHE_VERSION = '5';
+const CACHE_VERSION = '6';
+
+// Columns fetched for linked carrier results
+const LINKED_SELECT = 'dot_number,legal_name,status_code,safety_rating,phy_city,phy_state';
 
 function ms(start) { return `${Date.now() - start}ms`; }
 
-function socrataUrl(ds, where, select, limit) {
-  const params = new URLSearchParams({ '$where': where, '$select': select, '$limit': String(limit) });
-  return `${SOCRATA_BASE}/${ds}.json?${params}`;
-}
-
-function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
-
-const SLOW_ABORT_MS = 4_000;
-
-// Fetch Socrata with up to 3 error-retries (2s/4s backoff on 429 or transient errors).
-// First attempt uses a 4s probe timeout; on slow-abort it retries immediately with 15s
-// (doesn't consume an error-retry slot). Any persistent failure is re-thrown.
-async function sq(ds, where, select, limit = 10, label = '') {
-  const url = socrataUrl(ds, where, select, limit);
-  const tag = label ? ` [${label}]` : '';
-  let delay      = 2_000;
-  let lastErr;
-  let slowRetried = false;  // set after a 4s slow-abort triggers an immediate retry
-
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const t = Date.now();
-    // Probe with 4s on the first real attempt; all retries (including slow) use 15s.
-    const timeoutMs = (!slowRetried && attempt === 0) ? SLOW_ABORT_MS : 15_000;
-    try {
-      const r = await fetch(url, { headers: socrataHeaders(), signal: AbortSignal.timeout(timeoutMs) });
-      if (r.status === 429) throw new Error(`Socrata ${ds} rate limited`);
-      if (!r.ok)            throw new Error(`Socrata ${ds} HTTP ${r.status}`);
-      const j = await r.json();
-      if (!Array.isArray(j)) throw new Error(`Socrata ${ds}: ${JSON.stringify(j).slice(0, 80)}`);
-      const note = (slowRetried && attempt === 0) ? ' (slow retry)' : attempt > 0 ? ` (attempt ${attempt + 1})` : '';
-      console.log(`[TIMING][CHAM] Socrata ${ds}${tag}: ${ms(t)}${note}`);
-      return j;
-    } catch (e) {
-      lastErr = e;
-      const isSlow = !slowRetried && attempt === 0 && (e.name === 'TimeoutError' || e.name === 'AbortError');
-      console.log(`[TIMING][CHAM] Socrata ${ds}${tag}: ${ms(t)} (attempt ${attempt + 1} ${isSlow ? 'slow, retrying' : `failed: ${e.message}`})`);
-      if (isSlow) {
-        slowRetried = true;
-        attempt--;  // counteract loop increment → next iteration at attempt=0 with 15s timeout
-      } else if (attempt < 2) {
-        await sleep(delay); delay *= 2;
-      }
-    }
-  }
-  throw lastErr;
-}
-
-function esc(s) { return String(s ?? '').replace(/'/g, "''"); }
 function norm(s) { return String(s ?? '').toUpperCase().trim().replace(/\s+/g, ' '); }
 
 function fmtPhone(p) {
@@ -103,6 +55,12 @@ function fmtPhone(p) {
 
 function statusLabel(code) {
   return code === 'A' ? 'Active' : code === 'I' ? 'Inactive' : code === 'P' ? 'Pending' : (code ?? 'Unknown');
+}
+
+// Escape value for PostgREST .or() filter — double-quote if it contains special chars
+function pgOrVal(val) {
+  if (/[,()."']/.test(val)) return `"${val.replace(/"/g, '""')}"`;
+  return val;
 }
 
 // Returns array of bad-reason objects for a given DOT number.
@@ -213,17 +171,8 @@ async function getBadReasons(dot, ccRow, supabase) {
 
 // Checks that all enforcement mirror tables were loaded successfully within the
 // last 48 hours. Returns { ok, loadedAt }.
-//
-// 48 h limit: tolerates one missed nightly run without failing every vetting the next day.
-// Empty or stale tables must never be treated as "no bad history" — that would make
-// every linked carrier appear informational. Any failure → notReviewed response.
-// The oldest of the timestamps is returned as loadedAt (weakest-link freshness).
-//
-// safer_revocations and safer_revocation_notices read daily_load_status (not the rows)
-// so a dataset-unchanged skip night still counts as fresh — the nightly job writes to
-// daily_load_status even when no new rows are upserted.
 async function getEnforcementTableStatus(supabase) {
-  const MAX_AGE_MS = 48 * 60 * 60 * 1000;  // 48 h: tolerates one missed nightly run
+  const MAX_AGE_MS = 48 * 60 * 60 * 1000;
   const now        = Date.now();
 
   const tStatus = Date.now();
@@ -255,7 +204,7 @@ async function getEnforcementTableStatus(supabase) {
     return { ok: false, loadedAt: null, staleDetail: stale };
   }
 
-  return { ok: true, loadedAt: [...timestamps].sort()[0] };  // oldest = weakest link
+  return { ok: true, loadedAt: [...timestamps].sort()[0] };
 }
 
 // ── Contact snapshot normalization ────────────────────────────────────────────
@@ -281,21 +230,11 @@ const CONTACT_FIELDS = [
   { key: 'company_officer_2', label: 'Officer 2', norm: normText   },
 ];
 
-// Compare carrier's current CC contact fields against stored snapshot + 60-day change log.
-//
-// Returns:
-//   { firstSeen }              — first time this DOT has been seen; no HOLD
-//   { recentChanges, ... }     — one or more changes detected in the last 60 days; HOLD
-//   null                       — snapshot exists, no changes in last 60 days
-//
-// All DB writes are fire-and-forget — never block the vetting response.
-// The snapshot stores the latest known values; carrier_contact_changes is append-only.
 async function checkContactSnapshot(dot, self, supabase) {
   const CHANGE_WINDOW_MS = 60 * 24 * 60 * 60 * 1000;
   const now              = new Date().toISOString();
   const lookbackCutoff   = new Date(Date.now() - CHANGE_WINDOW_MS).toISOString();
 
-  // Read snapshot + recent changes log in parallel
   const t = Date.now();
   const [snapRes, changesRes] = await Promise.all([
     supabase.from('carrier_contact_snapshots')
@@ -326,7 +265,6 @@ async function checkContactSnapshot(dot, self, supabase) {
   };
 
   if (!snap) {
-    // First time — insert snapshot with first_seen_at; no HOLD
     supabase.from('carrier_contact_snapshots')
       .insert({ dot_number: dot, ...snapPayload, first_seen_at: now })
       .then(({ error }) => { if (error) console.warn('[CHAM] Snapshot insert failed:', error.message); })
@@ -334,22 +272,19 @@ async function checkContactSnapshot(dot, self, supabase) {
     return { firstSeen: now };
   }
 
-  // Detect normalized field changes
   const newDiffs = [];
-  for (const { key, label, norm } of CONTACT_FIELDS) {
-    if (norm(snap[key]) !== norm(self[key])) {
+  for (const { key, label, norm: normFn } of CONTACT_FIELDS) {
+    if (normFn(snap[key]) !== normFn(self[key])) {
       newDiffs.push({ field_name: key, field_label: label, old_value: snap[key] ?? null, new_value: self[key] ?? null, detected_at: now });
     }
   }
 
-  // Update snapshot — always refresh last_seen_at; set last_changed_at if fields changed
   supabase.from('carrier_contact_snapshots')
     .update({ ...snapPayload, ...(newDiffs.length > 0 ? { last_changed_at: now } : {}) })
     .eq('dot_number', dot)
     .then(({ error }) => { if (error) console.warn('[CHAM] Snapshot update failed:', error.message); })
     .catch(e => console.warn('[CHAM] Snapshot update exception:', e.message));
 
-  // Append new change log rows (insert-only)
   if (newDiffs.length > 0) {
     supabase.from('carrier_contact_changes')
       .insert(newDiffs.map(d => ({ dot_number: dot, field_name: d.field_name, field_label: d.field_label, old_value: d.old_value, new_value: d.new_value, detected_at: d.detected_at })))
@@ -357,7 +292,6 @@ async function checkContactSnapshot(dot, self, supabase) {
       .catch(e => console.warn('[CHAM] Change log insert exception:', e.message));
   }
 
-  // Combine historical log entries + newly detected (which weren't in the DB query yet)
   const recentChanges = [
     ...priorChanges,
     ...newDiffs.map(d => ({ field_label: d.field_label, old_value: d.old_value, new_value: d.new_value, detected_at: d.detected_at })),
@@ -365,7 +299,6 @@ async function checkContactSnapshot(dot, self, supabase) {
 
   if (recentChanges.length === 0) return null;
 
-  // Include MCS-150 date if recently updated alongside a contact change
   const mcs150Date   = self.mcs150_date ?? null;
   const mcs150Recent = (() => {
     if (!mcs150Date) return false;
@@ -377,11 +310,6 @@ async function checkContactSnapshot(dot, self, supabase) {
   return { recentChanges, mcs150Recent, mcs150Date };
 }
 
-// A match is HOLD-worthy when, for at least one bad reason:
-//   condA — carrier is inactive OR the event is still active (not rescinded/reinstated)
-//   condB — the event is still active OR it falls within the lookback window
-//
-// Old rescinded events on currently-active carriers become informational.
 function isHoldWorthy(ccRow, reasons, lookbackDays) {
   const isInactive = ccRow?.status_code === 'I';
   const cutoff     = new Date();
@@ -396,8 +324,83 @@ function isHoldWorthy(ccRow, reasons, lookbackDays) {
   });
 }
 
-// Exported for use by /api/lookup combined endpoint.
-// Returns the same JSON object as the route handler (notReviewed, matches, etc.).
+// ── Linkage search helpers (census_contacts, Supabase) ───────────────────────
+
+async function searchByField(supabase, column, value, dot) {
+  const { data, error } = await supabase
+    .from('census_contacts')
+    .select(LINKED_SELECT)
+    .eq(column, value)
+    .neq('dot_number', dot)
+    .limit(SHARED_SERVICE_THRESHOLD + 1);
+  if (error) throw new Error(`census_contacts ${column} search: ${error.message}`);
+  return data || [];
+}
+
+async function searchByAddress(supabase, street, city, state, dot) {
+  const { data, error } = await supabase
+    .from('census_contacts')
+    .select(LINKED_SELECT)
+    .eq('street_norm', street)
+    .eq('city_norm', city)
+    .eq('phy_state', state)
+    .neq('dot_number', dot)
+    .limit(SHARED_SERVICE_THRESHOLD + 1);
+  if (error) throw new Error(`census_contacts address search: ${error.message}`);
+  return data || [];
+}
+
+async function searchByOfficer(supabase, name, corrobFilter, dot) {
+  // Search both officer columns in parallel, each with corroboration
+  const queries = [];
+  for (const col of ['officer_1_norm', 'officer_2_norm']) {
+    let q = supabase
+      .from('census_contacts')
+      .select(LINKED_SELECT)
+      .eq(col, name)
+      .neq('dot_number', dot)
+      .limit(SHARED_SERVICE_THRESHOLD + 1);
+    if (corrobFilter) q = q.or(corrobFilter);
+    queries.push(q);
+  }
+  const results = await Promise.all(queries);
+  for (const r of results) {
+    if (r.error) throw new Error(`census_contacts officer search: ${r.error.message}`);
+  }
+  // Deduplicate across both columns
+  const seen = new Set();
+  const rows = [];
+  for (const r of results) {
+    for (const row of (r.data || [])) {
+      if (!seen.has(row.dot_number)) {
+        seen.add(row.dot_number);
+        rows.push(row);
+      }
+    }
+  }
+  return rows;
+}
+
+// ── Census staleness check ───────────────────────────────────────────────────
+
+async function getCensusContactsStatus(supabase) {
+  const { data, error } = await supabase
+    .from('daily_load_status')
+    .select('last_verified_at')
+    .eq('table_name', 'census_contacts')
+    .maybeSingle();
+  if (error) return { ok: false, reason: `query error: ${error.message}` };
+  if (!data?.last_verified_at) return { ok: false, reason: 'no row in daily_load_status' };
+  const age = Date.now() - new Date(data.last_verified_at).getTime();
+  if (age > MAX_CENSUS_AGE_MS) {
+    const ageH = (age / 3_600_000).toFixed(1);
+    return { ok: false, reason: `${ageH}h old (${data.last_verified_at})` };
+  }
+  return { ok: true };
+}
+
+// ── Main lookup (exported for /api/lookup combined endpoint) ─────────────────
+
 export async function chameleonLookup(dot, tenantSlug) {
   const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
   const cfg = await fetchSettings(tenantSlug);
@@ -408,13 +411,10 @@ async function _chameleonCore(dot, tenantSlug, supabase, cfg) {
   const tTotal = Date.now();
   const lookbackDays = parseInt(cfg.chameleonLookbackDays, 10) || 1095;
 
-  // 24-hour cache: FMCSA contact data updates at most daily.
-  // Same DOT vetted by many brokers = one set of Socrata queries per 24 h.
-  //
-  // Cache is also invalidated when any enforcement table (oos_orders, safer_revocations,
-  // motus_suspensions, insurance_cancellations) was reloaded AFTER the cache entry was
-  // saved — so a nightly enforcement refresh always produces a fresh chameleon result
-  // the first time a DOT is vetted after that refresh.
+  // 24-hour cache: census data updates at most daily.
+  // Same DOT vetted by many brokers = one set of queries per 24 h.
+  // Cache is also invalidated when any enforcement table was reloaded AFTER
+  // the cache entry was saved.
   const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
   const t = Date.now();
   const [{ data: cached }, { data: newestLoad }] = await Promise.all([
@@ -443,13 +443,10 @@ async function _chameleonCore(dot, tenantSlug, supabase, cfg) {
   }
   console.log(`[TIMING][CHAM] DOT ${dot}: cache MISS — running full lookup`);
 
-  // Enforcement tables must be populated and fresh before proceeding.
-  // Empty tables would make every linked carrier appear to have no bad history.
-  // Never cache this response — the tables may populate on the next daily job run.
+  // Enforcement tables must be populated and fresh.
   const tableStatus = await getEnforcementTableStatus(supabase);
   if (!tableStatus.ok) {
     console.warn('[CHAMELEON] Enforcement tables empty or stale — notReviewed for DOT', dot);
-    // Still return cached census email when available so the identity check works.
     const ce = cached?.result?.fmcsaRegisteredEmail;
     const base = { notReviewed: true, enforcementStale: true };
     if (ce != null) {
@@ -465,104 +462,100 @@ async function _chameleonCore(dot, tenantSlug, supabase, cfg) {
   }
   const enforcementTablesLoadedAt = tableStatus.loadedAt;
 
-  try {
-    // 1. Fetch carrier's own CC row to get contact fields.
-    // dot_number is a Number column in Socrata — no quotes; string-quoted equality
-    // causes a full-table type-converting scan (~6s vs ~200ms with numeric literal).
-    // One extra retry with 3s backoff before giving up — reduces census-unreachable HOLDs.
-    let selfRows;
-    try {
-      selfRows = await sq(CC_DS,
-        `dot_number=${dot}`,
-        'dot_number,legal_name,phone,email_address,company_officer_1,company_officer_2,phy_street,phy_city,phy_state,safety_rating,mcs150_date',
-        1,
-        `self CC row`
-      );
-    } catch (firstErr) {
-      console.log(`[CHAMELEON] DOT ${dot}: census CC row first attempt failed (${firstErr.message}), retrying in 3s`);
-      await sleep(3_000);
-      selfRows = await sq(CC_DS,
-        `dot_number=${dot}`,
-        'dot_number,legal_name,phone,email_address,company_officer_1,company_officer_2,phy_street,phy_city,phy_state,safety_rating,mcs150_date',
-        1,
-        `self CC row (retry)`
-      );
+  // Census contacts must be populated and fresh.
+  const censusStatus = await getCensusContactsStatus(supabase);
+  if (!censusStatus.ok) {
+    console.warn(`[CHAMELEON] Census contacts stale — notReviewed for DOT ${dot}: ${censusStatus.reason}`);
+    // Fallback: return cached census data for identity check if available
+    const cr = cached?.result;
+    if (cr?.fmcsaRegisteredEmail != null || (parseInt(cr?.cacheVersion, 10) || 0) >= 5) {
+      return {
+        notReviewed: true,
+        censusStale: true,
+        censusCachedAt: cached.pulled_at,
+        fmcsaRegisteredEmail:   cr.fmcsaRegisteredEmail ?? null,
+        fmcsaRegisteredPhone:   cr.fmcsaRegisteredPhone ?? null,
+        fmcsaRegisteredAddress: cr.fmcsaRegisteredAddress ?? null,
+      };
     }
-    if (!selfRows.length) return { notReviewed: false, matches: [], fmcsaRegisteredEmail: null };
-    const self = selfRows[0];
+    return { notReviewed: true, censusStale: true };
+  }
 
-    const selfPhone   = self.phone ?? '';
-    const selfEmail   = norm(self.email_address);
-    const selfStreet  = norm(self.phy_street);
-    const selfCity    = norm(self.phy_city);
-    const selfState   = (self.phy_state ?? '').toUpperCase();
+  try {
+    // 1. Fetch carrier's own CC row from census_contacts (Supabase, not Socrata).
+    const tSelf = Date.now();
+    const { data: self, error: selfErr } = await supabase
+      .from('census_contacts')
+      .select('*')
+      .eq('dot_number', dot)
+      .maybeSingle();
+    console.log(`[TIMING][CHAM] census_contacts self row (DOT ${dot}): ${ms(tSelf)}`);
+    if (selfErr) throw new Error(`census_contacts self row: ${selfErr.message}`);
+    if (!self) return { notReviewed: false, matches: [], fmcsaRegisteredEmail: null };
 
-    // Officer corroboration: a name match only counts if the matched carrier
-    // also shares this carrier's state, phone, or street address.
+    // Use pre-normalized columns for searches
+    const selfPhoneNorm  = self.phone_norm ?? '';
+    const selfEmailNorm  = self.email_norm ?? '';
+    const selfStreetNorm = self.street_norm ?? '';
+    const selfCityNorm   = self.city_norm ?? '';
+    const selfState      = (self.phy_state ?? '').toUpperCase();
+
+    // Build officer corroboration filter for PostgREST .or()
     const corrobParts = [];
-    if (selfState)  corrobParts.push(`phy_state='${esc(selfState)}'`);
-    if (selfPhone)  corrobParts.push(`phone='${esc(selfPhone)}'`);
-    if (selfStreet) corrobParts.push(`upper(phy_street)='${esc(selfStreet)}'`);
-    const officerCorrobClause = corrobParts.length ? ` AND (${corrobParts.join(' OR ')})` : null;
+    if (selfState)      corrobParts.push(`phy_state.eq.${pgOrVal(selfState)}`);
+    if (selfPhoneNorm)  corrobParts.push(`phone_norm.eq.${pgOrVal(selfPhoneNorm)}`);
+    if (selfStreetNorm) corrobParts.push(`street_norm.eq.${pgOrVal(selfStreetNorm)}`);
+    const corrobFilter = corrobParts.length ? corrobParts.join(',') : null;
 
-    // Build list of searches: { field, displayVal, whereClause }
+    // Build list of searches: { field, displayVal, query() }
     const searches = [];
 
-    if (selfPhone.replace(/\D/g, '').length >= 10) {
+    if (selfPhoneNorm.length >= 10) {
       searches.push({
         field:      'phone',
-        displayVal: fmtPhone(selfPhone),
-        where:      `phone='${esc(selfPhone)}'`,
+        displayVal: fmtPhone(self.phone),
+        query:      () => searchByField(supabase, 'phone_norm', selfPhoneNorm, dot),
       });
     }
-    if (selfEmail) {
-      // upper() on a text column is fast in Socrata (~200ms) and needed for correctness:
-      // different carriers can store the same email in different cases.
+    if (selfEmailNorm) {
       searches.push({
         field:      'email',
         displayVal: self.email_address,
-        where:      `upper(email_address)='${esc(selfEmail)}'`,
+        query:      () => searchByField(supabase, 'email_norm', selfEmailNorm, dot),
       });
     }
-    if (selfStreet && selfCity && selfState) {
+    if (selfStreetNorm && selfCityNorm && selfState) {
       searches.push({
         field:      'address',
         displayVal: `${self.phy_street}, ${self.phy_city}, ${selfState}`,
-        where:      `upper(phy_street)='${esc(selfStreet)}' AND upper(phy_city)='${esc(selfCity)}' AND phy_state='${esc(selfState)}'`,
+        query:      () => searchByAddress(supabase, selfStreetNorm, selfCityNorm, selfState, dot),
       });
     }
-    if (officerCorrobClause) {
+    if (corrobFilter) {
       for (const fld of ['company_officer_1', 'company_officer_2']) {
-        const name = norm(self[fld]);
+        const rawName = self[fld];
+        const name = norm(rawName);
         if (name) {
           searches.push({
             field:      'officer',
-            displayVal: self[fld],
-            where:      `(upper(company_officer_1)='${esc(name)}' OR upper(company_officer_2)='${esc(name)}')${officerCorrobClause}`,
+            displayVal: rawName,
+            query:      () => searchByOfficer(supabase, name, corrobFilter, dot),
           });
         }
       }
     }
 
     // 2. Run all field searches AND snapshot check in parallel.
-    // Results are processed in original search order so first-match-wins attribution
-    // is deterministic (same as the old sequential loop).
-    const excludeSelf = ` AND dot_number!='${esc(dot)}'`;
     const [searchResults, contactChange] = await Promise.all([
       Promise.all(searches.map(s =>
-        sq(CC_DS,
-          s.where + excludeSelf,
-          'dot_number,legal_name,status_code,safety_rating,phy_city,phy_state',
-          SHARED_SERVICE_THRESHOLD + 1,
-          `search field=${s.field}`
-        ).then(rows => ({ s, rows }))
+        s.query().then(rows => ({ s, rows }))
       )),
       checkContactSnapshot(dot, self, supabase),
     ]);
 
     // Build deduped list of unique linked carriers to check (in original search order)
-    const matchMap   = new Map();  // key: dot number or __shared_${field}_${val}
-    const toCheck    = [];         // { linkedDot, row, s } — unique DOTs only
+    const matchMap   = new Map();
+    const toCheck    = [];
 
     for (const { s, rows } of searchResults) {
       if (rows.length > SHARED_SERVICE_THRESHOLD) {
@@ -584,8 +577,8 @@ async function _chameleonCore(dot, tenantSlug, supabase, cfg) {
 
       for (const row of rows) {
         const linkedDot = row.dot_number;
-        if (matchMap.has(linkedDot)) continue;  // already captured via another field
-        matchMap.set(linkedDot, null);           // reserve slot; filled below
+        if (matchMap.has(linkedDot)) continue;
+        matchMap.set(linkedDot, null);
         toCheck.push({ linkedDot, row, s });
       }
     }
@@ -628,28 +621,21 @@ async function _chameleonCore(dot, tenantSlug, supabase, cfg) {
 
   } catch (e) {
     console.error('[CHAMELEON] error for DOT', dot, ':', e.message);
-    const timedOut = e.name === 'TimeoutError' || e.name === 'AbortError' ||
-                     e?.code === 'ECONNRESET'  || e?.code === 'ENOTFOUND' ||
-                     e?.code === 'ECONNREFUSED';
 
-    // Census fallback: if we have a cached result with census data, return it so
-    // the identity check still works — only chameleon matches are stale.
-    // v5+ always stores email (even null); v3/v4 only usable if email was non-null.
-    const cv = parseInt(cached?.result?.cacheVersion, 10) || 0;
-    if (cv >= 5 || cached?.result?.fmcsaRegisteredEmail != null) {
-      const cr = cached.result;
-      console.log(`[CHAMELEON] DOT ${dot}: live failed, falling back to cached census from ${cached.pulled_at}`);
+    // Fallback: return cached census data for identity check
+    const cr = cached?.result;
+    if (cr?.fmcsaRegisteredEmail != null || (parseInt(cr?.cacheVersion, 10) || 0) >= 5) {
+      console.log(`[CHAMELEON] DOT ${dot}: lookup failed, falling back to cached census from ${cached.pulled_at}`);
       return {
-        notReviewed: true,       // chameleon matches are stale
+        notReviewed: true,
         censusCachedAt: cached.pulled_at,
-        fmcsaRegisteredEmail:   cr.fmcsaRegisteredEmail,
+        fmcsaRegisteredEmail:   cr.fmcsaRegisteredEmail ?? null,
         fmcsaRegisteredPhone:   cr.fmcsaRegisteredPhone ?? null,
         fmcsaRegisteredAddress: cr.fmcsaRegisteredAddress ?? null,
-        timedOut,
       };
     }
 
-    return { notReviewed: true, timedOut };
+    return { notReviewed: true };
   }
 }
 
