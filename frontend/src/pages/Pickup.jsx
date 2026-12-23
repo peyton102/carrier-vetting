@@ -73,6 +73,18 @@ export default function Pickup({ settings }) {
   const [addrError, setAddrError] = useState('');
   const addrTimerRef = useRef(null);
   const addrAbortRef = useRef(null);
+  const sessionTokenRef = useRef(null);
+  const browserLocRef = useRef(null);
+
+  // Request browser location once for autocomplete bias
+  useEffect(() => {
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => { browserLocRef.current = { lat: pos.coords.latitude, lng: pos.coords.longitude }; },
+        () => {} // permission denied or unavailable — skip bias
+      );
+    }
+  }, []);
 
   const tz = settings?.timezone || 'America/New_York';
   const tzShort = { 'America/New_York': 'ET', 'America/Chicago': 'CT', 'America/Denver': 'MT', 'America/Los_Angeles': 'PT' }[tz] || tz?.replace(/^America\//, '').replace(/_/g, ' ') || 'UTC';
@@ -94,11 +106,16 @@ export default function Pickup({ settings }) {
     if (addrTimerRef.current) clearTimeout(addrTimerRef.current);
     if (addrAbortRef.current) addrAbortRef.current.abort();
     if (!query || query.length < 4) { setAddrSuggestions([]); setAddrError(''); return; }
+    // Start a new Google session on first keystroke of a typing session
+    if (!sessionTokenRef.current) sessionTokenRef.current = crypto.randomUUID();
     addrTimerRef.current = setTimeout(async () => {
       const ac = new AbortController();
       addrAbortRef.current = ac;
       try {
-        const res = await fetch(`/api/geocode/autocomplete?q=${encodeURIComponent(query)}`, { signal: ac.signal });
+        const params = new URLSearchParams({ q: query, sessionToken: sessionTokenRef.current });
+        const loc = browserLocRef.current;
+        if (loc) { params.set('lat', loc.lat); params.set('lng', loc.lng); }
+        const res = await fetch(`/api/geocode/autocomplete?${params}`, { signal: ac.signal });
         if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
           setAddrSuggestions(await res.json());
           setAddrError('');
@@ -114,9 +131,24 @@ export default function Pickup({ settings }) {
     }, 350);
   }
 
-  function pickSuggestion(s, setter) {
-    setter(prev => ({ ...prev, pickupAddress: s.display_name, pickupLat: parseFloat(s.lat), pickupLng: parseFloat(s.lng) }));
+  async function pickSuggestion(s, setter) {
     setAddrSuggestions([]);
+    setAddrError('');
+    // Call Place Details to resolve lat/lng (closes the Google session)
+    try {
+      const params = new URLSearchParams({ placeId: s.placeId });
+      if (sessionTokenRef.current) params.set('sessionToken', sessionTokenRef.current);
+      const res = await fetch(`/api/geocode/details?${params}`);
+      sessionTokenRef.current = null; // reset — next typing starts a new session
+      if (res.ok) {
+        const detail = await res.json();
+        setter(prev => ({ ...prev, pickupAddress: detail.display_name, pickupLat: detail.lat, pickupLng: detail.lng }));
+        return;
+      }
+    } catch { /* fall through to display_name fallback */ }
+    sessionTokenRef.current = null;
+    // Fallback: use display_name without coords (Nominatim geocodes on submit)
+    setter(prev => ({ ...prev, pickupAddress: s.display_name }));
   }
 
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }));

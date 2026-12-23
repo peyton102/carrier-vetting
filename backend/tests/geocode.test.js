@@ -1,8 +1,8 @@
-// Geocode autocomplete + Nominatim offline tests — no network, no DB.
-// Tests the Geoapify response parsing, proxy validation, rate-limit logic,
-// Nominatim User-Agent / rate-limit policy, and frontend integration points.
+// Geocode autocomplete + Place Details tests — no network, no DB.
+// Tests Google Places API (New) response parsing, proxy validation,
+// rate-limit logic, Nominatim constraints, and frontend integration.
 
-import { parseGeoapifyResult, parseGeoapifyResults } from '../routes/geocode.js';
+import { parseAutocompleteSuggestions, parsePlaceDetails } from '../routes/geocode.js';
 import { NOMINATIM_USER_AGENT, distanceMiles } from '../lib/geocode.js';
 
 function assert(cond, msg) { if (!cond) throw new Error(msg); }
@@ -11,149 +11,175 @@ async function t(name, fn) {
   catch (e) { return { name, pass: false, error: e.message }; }
 }
 
-// ── Geoapify fixtures (real Geoapify autocomplete response shape) ────────────
-// Geoapify returns GeoJSON: { features: [{ properties: { ... } }] }
-// Each properties object has: lat, lon, housenumber, street, city, state_code,
-// state, postcode, country, country_code, formatted, etc.
+// ── Google Places fixtures (real response shapes) ────────────────────────────
 
-// Real captured Geoapify properties for "6959 perch hammock"
-const GEOAPIFY_PROPS_PERCH = {
-  datasource: { sourcename: 'openstreetmap', attribution: '© OpenStreetMap contributors' },
-  housenumber: '6959', street: 'Perch Hammock Loop',
-  city: 'Groveland', county: 'Lake County', state: 'Florida', state_code: 'FL',
-  postcode: '34736', country: 'United States of America',
-  country_code: 'us',
-  lat: 28.6034043, lon: -81.841347,
-  formatted: '6959 Perch Hammock Loop, Groveland, FL 34736, United States of America',
-  result_type: 'building',
-  rank: { popularity: 7.76, confidence: 1 },
+// Real captured Google Places Autocomplete (New) response for "6959 perch hammo"
+const AUTOCOMPLETE_RESPONSE = {
+  suggestions: [
+    {
+      placePrediction: {
+        place: 'places/ChIJrTLr-GyuOIgM4MIyN6QQ-7M',
+        placeId: 'ChIJrTLr-GyuOIgM4MIyN6QQ-7M',
+        text: { text: '6959 Perch Hammock Loop, Groveland, FL 34736, USA' },
+        structuredFormat: {
+          mainText: { text: '6959 Perch Hammock Loop' },
+          secondaryText: { text: 'Groveland, FL, USA' },
+        },
+        types: ['street_address', 'geocode'],
+      },
+    },
+    {
+      placePrediction: {
+        place: 'places/ChIJN1t_tDeuEmsRUsoyG83frY4',
+        placeId: 'ChIJN1t_tDeuEmsRUsoyG83frY4',
+        text: { text: '123 Main St, Dallas, TX 75201, USA' },
+        structuredFormat: {
+          mainText: { text: '123 Main St' },
+          secondaryText: { text: 'Dallas, TX, USA' },
+        },
+        types: ['street_address'],
+      },
+    },
+  ],
 };
 
-const GEOAPIFY_PROPS_NON_US = {
-  housenumber: '10', street: 'Downing Street',
-  city: 'London', state: 'England', postcode: 'SW1A 2AA',
-  country: 'United Kingdom', country_code: 'gb',
-  lat: 51.5034, lon: -0.1276,
+// Real captured Google Place Details (New) response for Perch Hammock
+const DETAILS_RESPONSE = {
+  location: {
+    latitude: 28.6034043,
+    longitude: -81.841347,
+  },
+  formattedAddress: '6959 Perch Hammock Loop, Groveland, FL 34736, USA',
+  addressComponents: [
+    { longText: '6959',                shortText: '6959',                types: ['street_number'] },
+    { longText: 'Perch Hammock Loop',  shortText: 'Perch Hammock Loop',  types: ['route'] },
+    { longText: 'Groveland',           shortText: 'Groveland',           types: ['locality'] },
+    { longText: 'Lake County',         shortText: 'Lake County',         types: ['administrative_area_level_2'] },
+    { longText: 'Florida',             shortText: 'FL',                  types: ['administrative_area_level_1'] },
+    { longText: 'United States',       shortText: 'US',                  types: ['country'] },
+    { longText: '34736',               shortText: '34736',               types: ['postal_code'] },
+  ],
 };
 
-const GEOAPIFY_PROPS_PARTIAL = {
-  name: 'Brooklyn',
-  country: 'United States of America', country_code: 'us',
-  lat: 40.6782, lon: -73.9442,
+// Place Details with no formattedAddress (edge case)
+const DETAILS_NO_FORMATTED = {
+  location: { latitude: 32.7767, longitude: -96.797 },
+  addressComponents: [
+    { longText: '123',      shortText: '123',      types: ['street_number'] },
+    { longText: 'Main St',  shortText: 'Main St',  types: ['route'] },
+    { longText: 'Dallas',   shortText: 'Dallas',   types: ['locality'] },
+    { longText: 'Texas',    shortText: 'TX',        types: ['administrative_area_level_1'] },
+    { longText: '75201',    shortText: '75201',     types: ['postal_code'] },
+  ],
 };
 
-const GEOAPIFY_PROPS_DALLAS = {
-  housenumber: '123', street: 'Main St',
-  city: 'Dallas', state: 'Texas', state_code: 'TX', postcode: '75201',
-  country: 'United States of America', country_code: 'us',
-  lat: 32.7767, lon: -96.797,
+// Place Details with sublocality instead of locality
+const DETAILS_SUBLOCALITY = {
+  location: { latitude: 40.6782, longitude: -73.9442 },
+  formattedAddress: '456 Atlantic Ave, Brooklyn, NY 11217, USA',
+  addressComponents: [
+    { longText: '456',          shortText: '456',          types: ['street_number'] },
+    { longText: 'Atlantic Ave', shortText: 'Atlantic Ave', types: ['route'] },
+    { longText: 'Brooklyn',     shortText: 'Brooklyn',     types: ['sublocality'] },
+    { longText: 'New York',     shortText: 'NY',           types: ['administrative_area_level_1'] },
+    { longText: '11217',        shortText: '11217',        types: ['postal_code'] },
+  ],
 };
-
-// Helper: wrap properties in GeoJSON feature format
-function geojson(...propsArr) {
-  return { type: 'FeatureCollection', features: propsArr.map(p => ({ type: 'Feature', properties: p })) };
-}
 
 export async function runAll() {
   const results = [];
 
-  // ── 1–8: Geoapify response parsing ────────────────────────────────────────
+  // ── 1–5: Autocomplete response parsing ──────────────────────────────────────
 
-  results.push(await t('geoapify: parseGeoapifyResults — valid US result → 1 result', () => {
-    const json = geojson(GEOAPIFY_PROPS_DALLAS);
-    const out = parseGeoapifyResults(json);
-    assert(out.length === 1, `expected 1, got ${out.length}`);
-    assert(out[0].lat === 32.7767, `lat should be 32.7767, got ${out[0].lat}`);
-    assert(out[0].lng === -96.797, `lng should be -96.797, got ${out[0].lng}`);
+  results.push(await t('google: parseAutocompleteSuggestions — 2 suggestions parsed', () => {
+    const out = parseAutocompleteSuggestions(AUTOCOMPLETE_RESPONSE);
+    assert(out.length === 2, `expected 2, got ${out.length}`);
+    assert(out[0].placeId === 'ChIJrTLr-GyuOIgM4MIyN6QQ-7M', `placeId wrong: ${out[0].placeId}`);
+    assert(out[0].display_name.includes('6959 Perch Hammock Loop'), `display: ${out[0].display_name}`);
+    assert(out[0].mainText === '6959 Perch Hammock Loop', `mainText: ${out[0].mainText}`);
+    assert(out[0].secondaryText === 'Groveland, FL, USA', `secondaryText: ${out[0].secondaryText}`);
   }));
 
-  results.push(await t('geoapify: parseGeoapifyResults — empty features → []', () => {
-    const out = parseGeoapifyResults({ features: [] });
-    assert(out.length === 0, 'should be empty');
+  results.push(await t('google: parseAutocompleteSuggestions — empty suggestions → []', () => {
+    assert(parseAutocompleteSuggestions({ suggestions: [] }).length === 0, 'empty array');
+    assert(parseAutocompleteSuggestions({}).length === 0, 'missing suggestions');
+    assert(parseAutocompleteSuggestions(null).length === 0, 'null');
+    assert(parseAutocompleteSuggestions(undefined).length === 0, 'undefined');
   }));
 
-  results.push(await t('geoapify: parseGeoapifyResults — null/undefined → []', () => {
-    assert(parseGeoapifyResults(null).length === 0, 'null → []');
-    assert(parseGeoapifyResults(undefined).length === 0, 'undefined → []');
-    assert(parseGeoapifyResults({}).length === 0, 'empty obj → []');
-  }));
-
-  results.push(await t('geoapify: parseGeoapifyResults — filters non-US results', () => {
-    const json = geojson(GEOAPIFY_PROPS_DALLAS, GEOAPIFY_PROPS_NON_US);
-    const out = parseGeoapifyResults(json);
-    assert(out.length === 1, `should filter to 1 US result, got ${out.length}`);
-    assert(out[0].city === 'Dallas', 'surviving result should be Dallas');
-  }));
-
-  results.push(await t('geoapify: parseGeoapifyResults — limits to 5 results', () => {
-    const many = Array.from({ length: 10 }, () => ({ ...GEOAPIFY_PROPS_DALLAS }));
-    const out = parseGeoapifyResults(geojson(...many));
+  results.push(await t('google: parseAutocompleteSuggestions — limits to 5 results', () => {
+    const many = { suggestions: Array.from({ length: 10 }, (_, i) => ({
+      placePrediction: {
+        placeId: `place_${i}`,
+        text: { text: `Address ${i}` },
+        structuredFormat: { mainText: { text: `Main ${i}` }, secondaryText: { text: `Secondary ${i}` } },
+      },
+    })) };
+    const out = parseAutocompleteSuggestions(many);
     assert(out.length === 5, `should cap at 5, got ${out.length}`);
   }));
 
-  results.push(await t('geoapify: parseGeoapifyResult — extracts lat/lng (lon→lng)', () => {
-    const s = parseGeoapifyResult(GEOAPIFY_PROPS_DALLAS);
-    assert(s.lat === 32.7767, `lat wrong: ${s.lat}`);
-    assert(s.lng === -96.797, `lng wrong: ${s.lng}`);
+  results.push(await t('google: parseAutocompleteSuggestions — skips non-placePrediction entries', () => {
+    const json = { suggestions: [
+      { placePrediction: { placeId: 'a', text: { text: 'A' }, structuredFormat: { mainText: { text: 'A' }, secondaryText: { text: 'B' } } } },
+      { queryPrediction: { text: { text: 'some query' } } },
+    ] };
+    const out = parseAutocompleteSuggestions(json);
+    assert(out.length === 1, `should skip queryPrediction, got ${out.length}`);
   }));
 
-  results.push(await t('geoapify: parseGeoapifyResult — builds display_name from state_code', () => {
-    const s = parseGeoapifyResult(GEOAPIFY_PROPS_DALLAS);
-    assert(s.display_name === '123 Main St, Dallas, TX, 75201',
-      `display_name wrong: ${s.display_name}`);
-    assert(s.state === 'TX', `state should be TX (from state_code), got ${s.state}`);
+  results.push(await t('google: "6959 perch hammo" → Perch Hammock suggestion with placeId', () => {
+    const out = parseAutocompleteSuggestions(AUTOCOMPLETE_RESPONSE);
+    const perch = out.find(s => s.display_name.includes('Perch Hammock'));
+    assert(perch, 'should find Perch Hammock suggestion');
+    assert(perch.placeId, 'should have placeId');
+    assert(perch.mainText.includes('Perch Hammock'), `mainText: ${perch.mainText}`);
   }));
 
-  results.push(await t('geoapify: parseGeoapifyResult — handles missing properties gracefully', () => {
-    const s = parseGeoapifyResult(GEOAPIFY_PROPS_PARTIAL);
-    assert(s.display_name === 'Brooklyn', `expected partial display, got: ${s.display_name}`);
-    assert(s.city === null, 'missing city should be null');
-    assert(s.state === null, 'missing state should be null');
-    assert(s.postcode === null, 'missing postcode should be null');
+  // ── 6–10: Place Details parsing ─────────────────────────────────────────────
+
+  results.push(await t('google: parsePlaceDetails — Perch Hammock lat/lng + address', () => {
+    const out = parsePlaceDetails(DETAILS_RESPONSE);
+    assert(out, 'should not be null');
+    assert(out.lat === 28.6034043, `lat: ${out.lat}`);
+    assert(out.lng === -81.841347, `lng: ${out.lng}`);
+    assert(out.name === '6959 Perch Hammock Loop', `name: ${out.name}`);
+    assert(out.city === 'Groveland', `city: ${out.city}`);
+    assert(out.state === 'FL', `state: ${out.state}`);
+    assert(out.postcode === '34736', `postcode: ${out.postcode}`);
+    assert(out.display_name.includes('6959 Perch Hammock Loop'), `display: ${out.display_name}`);
   }));
 
-  // ── countrycode filter (fail→pass: uses ISO country_code, not country name)
-
-  results.push(await t('geoapify: US filter uses country_code lowercase (fail→pass)', () => {
-    // Real Geoapify feature: country_code is 'us' (lowercase).
-    const json = geojson(GEOAPIFY_PROPS_PERCH);
-    const out = parseGeoapifyResults(json);
-    assert(out.length === 1,
-      `country_code filter must match US feature (lowercase 'us'), got ${out.length}`);
-    assert(out[0].display_name.includes('6959 Perch Hammock Loop'),
-      `display_name: ${out[0].display_name}`);
+  results.push(await t('google: parsePlaceDetails — no formattedAddress → builds from components', () => {
+    const out = parsePlaceDetails(DETAILS_NO_FORMATTED);
+    assert(out, 'should not be null');
+    assert(out.lat === 32.7767, `lat: ${out.lat}`);
+    assert(out.lng === -96.797, `lng: ${out.lng}`);
+    assert(out.display_name === '123 Main St, Dallas, TX, 75201', `display: ${out.display_name}`);
+    assert(out.state === 'TX', `state: ${out.state}`);
   }));
 
-  // ── Real Geoapify house address (housenumber + street) ─────────────────────
-
-  results.push(await t('geoapify: house result — display_name includes housenumber + street', () => {
-    const out = parseGeoapifyResults(geojson(GEOAPIFY_PROPS_PERCH));
-    assert(out.length === 1, `expected 1 result, got ${out.length}`);
-    assert(out[0].display_name.includes('6959 Perch Hammock Loop'),
-      `display_name must include street: ${out[0].display_name}`);
-    assert(out[0].display_name.includes('Groveland'),
-      `display_name must include city: ${out[0].display_name}`);
-    assert(out[0].lat === 28.6034043, `lat wrong: ${out[0].lat}`);
-    assert(out[0].lng === -81.841347, `lng wrong: ${out[0].lng}`);
+  results.push(await t('google: parsePlaceDetails — sublocality as city fallback', () => {
+    const out = parsePlaceDetails(DETAILS_SUBLOCALITY);
+    assert(out.city === 'Brooklyn', `city should be Brooklyn from sublocality, got ${out.city}`);
   }));
 
-  results.push(await t('geoapify: "6959 Perch Hammock Loop, Groveland, FL 34736" → 1 suggestion with lat/lon', () => {
-    const json = geojson(GEOAPIFY_PROPS_PERCH);
-    const suggestions = parseGeoapifyResults(json);
-    assert(suggestions.length === 1, `expected 1 suggestion, got ${suggestions.length}`);
-    assert(suggestions[0].display_name.includes('6959 Perch Hammock Loop'),
-      `must show street: ${suggestions[0].display_name}`);
-    assert(suggestions[0].display_name.includes('Groveland'),
-      `must show city: ${suggestions[0].display_name}`);
-    assert(suggestions[0].display_name.includes('FL'),
-      `must show state_code FL: ${suggestions[0].display_name}`);
-    assert(suggestions[0].display_name.includes('34736'),
-      `must show postcode: ${suggestions[0].display_name}`);
-    assert(suggestions[0].lat === 28.6034043, `lat: ${suggestions[0].lat}`);
-    assert(suggestions[0].lng === -81.841347, `lng: ${suggestions[0].lng}`);
+  results.push(await t('google: parsePlaceDetails — no location → null', () => {
+    assert(parsePlaceDetails({}) === null, 'missing location');
+    assert(parsePlaceDetails({ addressComponents: [] }) === null, 'no location key');
+    assert(parsePlaceDetails(null) === null, 'null input');
   }));
 
-  // ── 12–17: Autocomplete query validation logic ─────────────────────────────
+  results.push(await t('google: parsePlaceDetails — minimal (location only) → works', () => {
+    const out = parsePlaceDetails({ location: { latitude: 40.0, longitude: -74.0 } });
+    assert(out, 'should not be null');
+    assert(out.lat === 40.0, `lat: ${out.lat}`);
+    assert(out.lng === -74.0, `lng: ${out.lng}`);
+    assert(out.name === null, 'no street');
+    assert(out.city === null, 'no city');
+  }));
+
+  // ── 11–16: Autocomplete query validation logic ──────────────────────────────
 
   results.push(await t('autocomplete: query < 4 chars → rejected', () => {
     for (const q of ['', 'a', 'ab', 'abc']) {
@@ -176,7 +202,7 @@ export async function runAll() {
     }
   }));
 
-  results.push(await t('autocomplete: valid query (≥ 4 chars) → accepted', () => {
+  results.push(await t('autocomplete: valid query (>= 4 chars) → accepted', () => {
     for (const q of ['test', 'Dallas TX', '1234 Main Street']) {
       const valid = q && typeof q === 'string' && q.trim().length >= 4;
       assert(valid, `"${q}" should be accepted`);
@@ -184,7 +210,7 @@ export async function runAll() {
   }));
 
   results.push(await t('autocomplete: leading/trailing spaces trimmed before length check', () => {
-    const q = '  ab  ';  // 2 real chars after trim
+    const q = '  ab  ';
     const valid = q && typeof q === 'string' && q.trim().length >= 4;
     assert(!valid, '"  ab  " trims to 2 chars, should be rejected');
     const q2 = '  abcd  ';
@@ -198,7 +224,7 @@ export async function runAll() {
     assert(valid, 'exactly 4 chars should pass');
   }));
 
-  // ── 18–21: Proxy rate-limiter logic ────────────────────────────────────────
+  // ── 17–20: Proxy rate-limiter logic ─────────────────────────────────────────
 
   results.push(await t('proxy rate-limit: first request → allowed', () => {
     const lastCall = new Map();
@@ -242,7 +268,7 @@ export async function runAll() {
     assert(blockedA, 'tenant-a should be blocked within window');
   }));
 
-  // ── 22–24: Nominatim server-side constraints ──────────────────────────────
+  // ── 21–23: Nominatim server-side constraints ───────────────────────────────
 
   results.push(await t('nominatim: User-Agent is set and identifies app', () => {
     assert(typeof NOMINATIM_USER_AGENT === 'string', 'should be a string');
@@ -263,16 +289,13 @@ export async function runAll() {
     }
   }));
 
-  // ── 25–27: Frontend integration points ─────────────────────────────────────
+  // ── 24–26: Frontend integration points ─────────────────────────────────────
 
-  results.push(await t('frontend: pickSuggestion reads .lng (Geoapify format), not .lon', () => {
-    const suggestion = { lat: 32.7767, lng: -96.797, display_name: 'Dallas, TX' };
-    const lat = parseFloat(suggestion.lat);
-    const lng = parseFloat(suggestion.lng);
-    assert(!isNaN(lat) && !isNaN(lng), 'should parse lat/lng');
-    assert(lat === 32.7767, 'lat should match');
-    assert(lng === -96.797, 'lng should match');
-    assert(suggestion.lon === undefined, '.lon should not exist in proxy output');
+  results.push(await t('frontend: pickSuggestion reads .placeId and calls /api/geocode/details', async () => {
+    const { readFileSync } = await import('fs');
+    const src = readFileSync(new URL('../../frontend/src/pages/Pickup.jsx', import.meta.url), 'utf8');
+    assert(src.includes('placeId'), 'must reference placeId from suggestion');
+    assert(src.includes('/api/geocode/details'), 'must call details endpoint');
   }));
 
   results.push(await t('frontend: debounce uses useRef (not useState) and AbortController', async () => {
@@ -287,8 +310,7 @@ export async function runAll() {
   results.push(await t('frontend: proxy URL is relative /api/geocode/autocomplete (no key exposure)', () => {
     const PROXY_URL = '/api/geocode/autocomplete';
     assert(PROXY_URL.startsWith('/api/'), 'must be a relative API path');
-    assert(!PROXY_URL.includes('nominatim'), 'must not contain nominatim');
-    assert(!PROXY_URL.includes('geoapify.com'), 'must not expose Geoapify URL to browser');
+    assert(!PROXY_URL.includes('googleapis.com'), 'must not expose Google URL to browser');
     assert(!PROXY_URL.includes('key='), 'must not contain API key');
   }));
 
@@ -310,7 +332,32 @@ export async function runAll() {
       'searchAddress must set an error message for the UI');
   }));
 
-  // ── 30–32: Auth integration: requireAuth + geocode route ───────────────────
+  // ── 29–31: Session token integration ───────────────────────────────────────
+
+  results.push(await t('frontend: session token generated per typing session (crypto.randomUUID)', async () => {
+    const { readFileSync } = await import('fs');
+    const src = readFileSync(new URL('../../frontend/src/pages/Pickup.jsx', import.meta.url), 'utf8');
+    assert(src.includes('sessionTokenRef'), 'must have sessionTokenRef');
+    assert(src.includes('crypto.randomUUID'), 'must generate UUID session token');
+    assert(src.includes('sessionToken'), 'must pass sessionToken to autocomplete');
+  }));
+
+  results.push(await t('frontend: session token reset after pick (new session next time)', async () => {
+    const { readFileSync } = await import('fs');
+    const src = readFileSync(new URL('../../frontend/src/pages/Pickup.jsx', import.meta.url), 'utf8');
+    assert(src.includes('sessionTokenRef.current = null'),
+      'must reset sessionTokenRef after pick for new billing session');
+  }));
+
+  results.push(await t('frontend: browser location bias passed to autocomplete', async () => {
+    const { readFileSync } = await import('fs');
+    const src = readFileSync(new URL('../../frontend/src/pages/Pickup.jsx', import.meta.url), 'utf8');
+    assert(src.includes('browserLocRef'), 'must have browserLocRef');
+    assert(src.includes('geolocation'), 'must request geolocation');
+    assert(src.includes('getCurrentPosition'), 'must call getCurrentPosition');
+  }));
+
+  // ── 32–34: Auth integration ────────────────────────────────────────────────
 
   results.push(await t('auth: geocode route requires cookie — 401 without, passes with', async () => {
     const { requireAuth } = await import('../middleware/requireAuth.js');
@@ -349,25 +396,29 @@ export async function runAll() {
       'geocode handler must read req.auth.tenant (set by requireAuth)');
   }));
 
-  // ── 33: Geoapify env var required ──────────────────────────────────────────
+  // ── 35: Google env var required ────────────────────────────────────────────
 
-  results.push(await t('geoapify: route reads GEOAPIFY_API_KEY from env', async () => {
+  results.push(await t('google: route reads GOOGLE_PLACES_API_KEY from env', async () => {
     const { readFileSync } = await import('fs');
     const src = readFileSync(new URL('../routes/geocode.js', import.meta.url), 'utf8');
-    assert(src.includes('GEOAPIFY_API_KEY'), 'must read API key from env');
-    assert(src.includes('process.env.GEOAPIFY_API_KEY'), 'must use process.env');
+    assert(src.includes('GOOGLE_PLACES_API_KEY'), 'must read Google API key from env');
+    assert(src.includes('process.env.GOOGLE_PLACES_API_KEY'), 'must use process.env');
+    assert(!src.includes('GEOAPIFY'), 'must not reference Geoapify anymore');
+    assert(!src.includes('geoapify'), 'must not reference geoapify anymore');
     assert(!src.includes('photon.komoot'), 'must not reference Photon anymore');
   }));
 
-  // ── 34: err.cause logging ─────────────────────────────────────────────────
+  // ── 36: Both endpoints log status + count ──────────────────────────────────
 
-  results.push(await t('geoapify: error handler logs err.cause details', async () => {
+  results.push(await t('google: both endpoints log Google status and result count', async () => {
     const { readFileSync } = await import('fs');
     const src = readFileSync(new URL('../routes/geocode.js', import.meta.url), 'utf8');
-    assert(src.includes('err.cause'), 'must log err.cause for network diagnostics');
-    assert(src.includes('cause.code'), 'must log cause.code');
-    assert(src.includes('cause.errno'), 'must log cause.errno');
-    assert(src.includes('cause.hostname'), 'must log cause.hostname');
+    // Autocomplete endpoint logs
+    assert(src.includes('[GEOCODE] q='), 'autocomplete must log query');
+    assert(src.includes('suggestions'), 'autocomplete must log suggestion count');
+    // Details endpoint logs
+    assert(src.includes('[GEOCODE] details'), 'details must log');
+    assert(src.includes('resp.status'), 'must log response status');
   }));
 
   return results;
