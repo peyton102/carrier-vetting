@@ -4755,22 +4755,36 @@ export async function runAll() {
     });
   }
 
-  // Helper: build a mock supabase + mock fetch for census cache tests (CSV stream)
+  // Helper: build 12-column CSV row (CC_CONTACTS_SELECT) from 6-column shorthand
+  function csvRow12(dot, phone, email, street, city, state) {
+    return `"${dot}","Carrier ${dot}","A","S","01/01/2024","${phone}","${email}","${street}","${city}","${state}","OFFICER ONE","OFFICER TWO"`;
+  }
+  const CSV_HEADER_12 = '"dot_number","legal_name","status_code","safety_rating","mcs150_date","phone","email_address","phy_street","phy_city","phy_state","company_officer_1","company_officer_2"';
+
+  // Helper: build a mock supabase + mock fetch for census tests (CSV stream)
+  // The combined refreshCensusCache writes to both chameleon_cache and census_contacts.
   function censusMocks({ tableData, upsertError, csvRows = [], fallbackJson = {}, csvFail = false }) {
-    const upserted = [];
+    const upserted = [];            // chameleon_cache upserts
+    const contactsUpserted = [];    // census_contacts upserts
     const mockSupa = {
       from(table) {
         const rows = tableData[table] ?? [];
-        const resolved = Promise.resolve({ data: rows, error: null });
+        const resolved = Promise.resolve({ data: rows, error: null, count: rows.length });
         const self = {
-          select()  { return self; },
+          select(_cols, opts) {
+            if (opts?.head) return Promise.resolve({ data: null, error: null, count: 0 });
+            return self;
+          },
           eq()      { return resolved; },
           gte()     { return resolved; },
           is()      { return resolved; },
+          in()      { return Promise.resolve({ data: [], error: null }); },
           upsert(rowOrArr, _opts) {
             if (upsertError) return Promise.resolve({ data: null, error: { message: upsertError } });
             const arr = Array.isArray(rowOrArr) ? rowOrArr : [rowOrArr];
-            upserted.push(...arr);
+            if (table === 'census_contacts') contactsUpserted.push(...arr);
+            else if (table === 'chameleon_cache') upserted.push(...arr);
+            // daily_load_status upserts silently succeed
             return Promise.resolve({ data: null, error: null });
           },
         };
@@ -4785,8 +4799,7 @@ export async function runAll() {
       // CSV stream request
       if (decoded.includes('.csv')) {
         if (csvFail) throw new Error('simulated stream failure');
-        const header = '"dot_number","phone","email_address","phy_street","phy_city","phy_state"';
-        const body = [header, ...csvRows].join('\n');
+        const body = [CSV_HEADER_12, ...csvRows].join('\n');
         return { ok: true, status: 200, body: stringToReadableStream(body) };
       }
       // Per-DOT JSON fallback
@@ -4800,7 +4813,7 @@ export async function runAll() {
       }
       return { ok: true, status: 200, body: stringToReadableStream(''), json: async () => [] };
     };
-    return { mockSupa, upserted, fetched, mockFetch };
+    return { mockSupa, upserted, contactsUpserted, fetched, mockFetch };
   }
 
   results.push(await t('refreshCensusCache: completed stream + unmatched DOT → no fallback, no error', async () => {
@@ -4813,10 +4826,10 @@ export async function runAll() {
         vetting_logs:     [{ dot_number: '111111' }, { dot_number: '333333' }, { dot_number: '444444' }],
       },
       csvRows: [
-        '"111111","5551111111","a@test.com","100 First","CityA","IL"',
-        '"222222","5552222222","b@test.com","200 Second","CityB","CA"',
-        '"333333","5553333333","c@test.com","300 Third","CityC","TX"',
-        '"999999","5559999999","z@test.com","900 Ninth","CityZ","FL"',  // not in target set
+        csvRow12('111111','5551111111','a@test.com','100 First','CityA','IL'),
+        csvRow12('222222','5552222222','b@test.com','200 Second','CityB','CA'),
+        csvRow12('333333','5553333333','c@test.com','300 Third','CityC','TX'),
+        csvRow12('999999','5559999999','z@test.com','900 Ninth','CityZ','FL'),  // not in target set
       ],
       fallbackJson: {
         '444444': {
@@ -4870,14 +4883,14 @@ export async function runAll() {
         watched_carriers: [],
         vetting_logs:     [],
       },
-      csvRows: ['"111111","5551111111","a@test.com","100 First","CityA","IL"'],
+      csvRows: [csvRow12('111111','5551111111','a@test.com','100 First','CityA','IL')],
     });
 
     const origFetch = globalThis.fetch;
     globalThis.fetch = mockFetch;
     try {
       await refreshCensusCache(mockSupa);
-      assert(upserted.length === 1, `expected 1 upsert, got ${upserted.length}`);
+      assert(upserted.length === 1, `expected 1 cache upsert, got ${upserted.length}`);
       const r = upserted[0].result;
       assert(r.censusOnly === true, `censusOnly should be true, got ${r.censusOnly}`);
       assert(r.fmcsaRegisteredEmail === 'a@test.com', `email should be a@test.com, got ${r.fmcsaRegisteredEmail}`);
@@ -4927,7 +4940,7 @@ export async function runAll() {
         watched_carriers: [],
         vetting_logs:     [],
       },
-      csvRows: ['"111111","5551111111","a@test.com","100 First","CityA","IL"'],
+      csvRows: [csvRow12('111111','5551111111','a@test.com','100 First','CityA','IL')],
       upsertError: 'DB connection refused',  // both attempts fail
     });
 
@@ -4963,14 +4976,14 @@ export async function runAll() {
         watched_carriers: [],
         vetting_logs:     [],
       },
-      csvRows: ['"555555","5551234567","test@example.com","100 Main St","Dallas","TX"'],
+      csvRows: [csvRow12('555555','5551234567','test@example.com','100 Main St','Dallas','TX')],
     });
 
     const origFetch = globalThis.fetch;
     globalThis.fetch = mockFetch;
     try {
       await refreshCensusCache(mockSupa);
-      assert(upserted.length === 1, `expected 1 upsert, got ${upserted.length}`);
+      assert(upserted.length === 1, `expected 1 cache upsert, got ${upserted.length}`);
       const r = upserted[0].result;
       // Census fields present
       assert(r.censusOnly === true, `censusOnly should be true`);
@@ -4990,15 +5003,14 @@ export async function runAll() {
     // Stream delivers header + 2 data rows, then stalls. DOTs 111111 and 222222
     // should be matched and upserted. DOT 333333 is unmatched.
     // The retry stream delivers 333333.
-    const header = '"dot_number","phone","email_address","phy_street","phy_city","phy_state"';
     const stallingLines = [
-      header,
-      '"111111","5551111111","a@test.com","100 First","CityA","IL"',
-      '"222222","5552222222","b@test.com","200 Second","CityB","CA"',
+      CSV_HEADER_12,
+      csvRow12('111111','5551111111','a@test.com','100 First','CityA','IL'),
+      csvRow12('222222','5552222222','b@test.com','200 Second','CityB','CA'),
     ];
     const retryLines = [
-      header,
-      '"333333","5553333333","c@test.com","300 Third","CityC","TX"',
+      CSV_HEADER_12,
+      csvRow12('333333','5553333333','c@test.com','300 Third','CityC','TX'),
     ];
 
     const upserted = [];
@@ -5008,15 +5020,19 @@ export async function runAll() {
         const rows = table === 'monitored_loads'
           ? [{ dot_number: '111111' }, { dot_number: '222222' }, { dot_number: '333333' }]
           : [];
-        const resolved = Promise.resolve({ data: rows, error: null });
+        const resolved = Promise.resolve({ data: rows, error: null, count: rows.length });
         const self = {
-          select()  { return self; },
+          select(_cols, opts) {
+            if (opts?.head) return Promise.resolve({ data: null, error: null, count: 0 });
+            return self;
+          },
           eq()      { return resolved; },
           gte()     { return resolved; },
           is()      { return resolved; },
+          in()      { return Promise.resolve({ data: [], error: null }); },
           upsert(rowOrArr) {
             const arr = Array.isArray(rowOrArr) ? rowOrArr : [rowOrArr];
-            upserted.push(...arr);
+            if (table === 'chameleon_cache') upserted.push(...arr);
             return Promise.resolve({ data: null, error: null });
           },
         };
@@ -5052,26 +5068,29 @@ export async function runAll() {
   results.push(await t('refreshCensusCache: slow but steady stream does not abort', async () => {
     // Stream delivers chunks with 50ms delays — well under any idle timeout.
     // Should complete without error.
-    const header = '"dot_number","phone","email_address","phy_street","phy_city","phy_state"';
     const slowLines = [
-      header,
-      '"111111","5551111111","a@test.com","100 First","CityA","IL"',
-      '"222222","5552222222","b@test.com","200 Second","CityB","CA"',
+      CSV_HEADER_12,
+      csvRow12('111111','5551111111','a@test.com','100 First','CityA','IL'),
+      csvRow12('222222','5552222222','b@test.com','200 Second','CityB','CA'),
     ];
 
     const upserted = [];
     const mockSupa = {
       from(table) {
         const rows = table === 'monitored_loads' ? [{ dot_number: '111111' }, { dot_number: '222222' }] : [];
-        const resolved = Promise.resolve({ data: rows, error: null });
+        const resolved = Promise.resolve({ data: rows, error: null, count: rows.length });
         const self = {
-          select()  { return self; },
+          select(_cols, opts) {
+            if (opts?.head) return Promise.resolve({ data: null, error: null, count: 0 });
+            return self;
+          },
           eq()      { return resolved; },
           gte()     { return resolved; },
           is()      { return resolved; },
+          in()      { return Promise.resolve({ data: [], error: null }); },
           upsert(rowOrArr) {
             const arr = Array.isArray(rowOrArr) ? rowOrArr : [rowOrArr];
-            upserted.push(...arr);
+            if (table === 'chameleon_cache') upserted.push(...arr);
             return Promise.resolve({ data: null, error: null });
           },
         };
