@@ -56,7 +56,7 @@ export const SCALAR_AUTO_FIELDS = new Set([
   'insurerChanges12mo',
   // Chameleon — scalar
   'fmcsaChameleonNotReviewed', 'fmcsaEmailNotReviewed',
-  'fmcsaChameleonTimedOut', 'fmcsaEnforcementStale',
+  'fmcsaChameleonTimedOut', 'fmcsaEnforcementStale', 'fmcsaCensusStale',
   'fmcsaRegisteredEmail', 'fmcsaEnforcementLoadedAt',
 ]);
 
@@ -511,6 +511,7 @@ export function mergeResults({ fmcsa, sw, insurance, chameleon, swNotConnected =
     setScalar('fmcsaEmailNotReviewed',     emailNotReviewed,                'chameleon', 'FMCSA');
     setScalar('fmcsaChameleonTimedOut',    !!(chameleon.timedOut),          'chameleon', 'FMCSA');
     setScalar('fmcsaEnforcementStale',     !!(chameleon.enforcementStale), 'chameleon', 'FMCSA');
+    setScalar('fmcsaCensusStale',          !!(chameleon.censusStale),      'chameleon', 'FMCSA');
     if (!notReviewed) {
       setComplex('fmcsaChameleonMatches', chameleon.matches ?? []);
       setComplex('fmcsaContactChange',    chameleon.contactChange ?? null);
@@ -658,7 +659,7 @@ export function applyToSubmission(savedLookup, browserBody) {
     // Convert string back to native type for boolean fields
     if (['activeFederalOOS', 'hasBrokerAuthority', 'contractOnlyAuthority', 'bipdCancelPending', 'bipdCancelLapsed',
          'pendingInsuranceCancellation', 'fmcsaChameleonNotReviewed',
-         'fmcsaEmailNotReviewed', 'fmcsaChameleonTimedOut', 'fmcsaEnforcementStale',
+         'fmcsaEmailNotReviewed', 'fmcsaChameleonTimedOut', 'fmcsaEnforcementStale', 'fmcsaCensusStale',
          'drugAlcoholViolation'].includes(field)) {
       data[field] = value === 'true' ? true : value === 'false' ? false : null;
     } else {

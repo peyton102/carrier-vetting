@@ -13,6 +13,7 @@ import {
   refreshAuthorityCache,
   runPostRefreshChecks,
   refreshCensusCache,
+  refreshCensusContacts,
 } from '../lib/monitor.js';
 import { logSocrataTokenStatus } from '../lib/socrata.js';
 
@@ -27,6 +28,7 @@ console.log('[DAILY] Starting enforcement table refresh…');
 // Per-step timeout overrides (ms).
 // REVOKE: ~87 pages + upserts → 20 min.
 // CENSUS-CACHE: single CSV stream of 4.5M rows + batch upserts → 30 min.
+// CENSUS-CONTACTS: full census → census_contacts table (diff-only) → 30 min.
 const THIRTY_MIN  = 30 * 60 * 1000;
 const TWENTY_MIN  = 20 * 60 * 1000;
 const TEN_MIN     = 10 * 60 * 1000;
@@ -39,6 +41,7 @@ const steps = [
   ['AUTH-CACHE',   TEN_MIN,    (sig) => refreshAuthorityCache(supabase, { signal: sig })],
   ['POST-REFRESH', TEN_MIN,    (sig) => runPostRefreshChecks(supabase, { signal: sig })],
   ['CENSUS-CACHE', THIRTY_MIN, (sig) => refreshCensusCache(supabase, { signal: sig })],
+  ['CENSUS-CONTACTS', THIRTY_MIN, (sig) => refreshCensusContacts(supabase, { signal: sig })],
 ];
 
 const failures = [];

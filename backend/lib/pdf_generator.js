@@ -430,7 +430,7 @@ export function generateVettingPDF(opts) {
     dataRow(doc, L, W, 'Registered Email (FMCSA)',
       d.fmcsaRegisteredEmail ||
       (d.fmcsaEmailNotReviewed
-        ? (d.fmcsaEnforcementStale ? 'Not reviewed (enforcement data stale)' : d.fmcsaChameleonTimedOut ? 'Not reviewed (FMCSA slow to respond)' : 'Not reviewed (couldn\'t reach FMCSA)')
+        ? (d.fmcsaEnforcementStale ? 'Not reviewed (enforcement data stale)' : d.fmcsaCensusStale ? 'Not reviewed (census data stale)' : d.fmcsaChameleonTimedOut ? 'Not reviewed (census data rate-limited)' : 'Not reviewed (couldn\'t reach FMCSA)')
         : (d.contactEmail ? 'No email on FMCSA record' : null)));
 
     // Email match check + identity summary.
@@ -861,7 +861,7 @@ function chameleonSection(doc, L, W, d) {
     _twoColRow(doc, L, W,
       'Helvetica-Bold', C.darkgray, 'Carrier identity check (FMCSA):',
       'Helvetica-Oblique', C.gray,
-      d.fmcsaChameleonTimedOut ? 'Not reviewed (FMCSA slow to respond)' : 'Not reviewed (FMCSA data unavailable)');
+      d.fmcsaEnforcementStale ? 'Not reviewed (enforcement data stale)' : d.fmcsaCensusStale ? 'Not reviewed (census data stale)' : d.fmcsaChameleonTimedOut ? 'Not reviewed (census data rate-limited)' : 'Not reviewed (FMCSA data unavailable)');
     return;
   }
 

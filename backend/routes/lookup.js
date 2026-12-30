@@ -115,31 +115,48 @@ router.post('/', requireActive, async (req, res, next) => {
     console.log(`[SW] tenant ${tenantSlug}: ${swKeyPath}`);
     const swNotConnected = swKeys.source === 'none';
 
-    // Chameleon is capped at 12s so a runaway Socrata call never blocks /run.
-    // When the cap fires, read chameleon_cache for cached census data (email/phone/
-    // address) so the identity check still works even if live Socrata is 429'd.
+    // Chameleon is capped at 12s so a slow query never blocks /run.
+    // When the cap fires, read census_contacts directly for contact snapshot,
+    // then fall back to chameleon_cache if census_contacts has no row.
     const chameleonCapped = Promise.race([
       chameleonLookup(resolvedDot, tenantSlug),
       new Promise(resolve =>
         setTimeout(async () => {
           try {
+            // Try census_contacts first (nightly mirror, always available)
             const { data: cc } = await getSupabase()
+              .from('census_contacts')
+              .select('phone,email_address,phy_street,phy_city,phy_state')
+              .eq('dot_number', resolvedDot)
+              .maybeSingle();
+            if (cc) {
+              const parts = [cc.phy_street, cc.phy_city, cc.phy_state].filter(Boolean);
+              resolve({
+                notReviewed: true, timedOut: true,
+                fmcsaRegisteredEmail:   cc.email_address || null,
+                fmcsaRegisteredPhone:   cc.phone || null,
+                fmcsaRegisteredAddress: parts.length ? parts.join(', ') : null,
+              });
+              return;
+            }
+            // Fall back to chameleon_cache
+            const { data: cached } = await getSupabase()
               .from('chameleon_cache')
               .select('pulled_at,result')
               .eq('dot_number', resolvedDot)
               .maybeSingle();
-            if (cc?.result?.fmcsaRegisteredEmail != null) {
+            if (cached?.result?.fmcsaRegisteredEmail != null) {
               resolve({
                 notReviewed: true, timedOut: true,
-                censusCachedAt: cc.pulled_at,
-                fmcsaRegisteredEmail:   cc.result.fmcsaRegisteredEmail,
-                fmcsaRegisteredPhone:   cc.result.fmcsaRegisteredPhone ?? null,
-                fmcsaRegisteredAddress: cc.result.fmcsaRegisteredAddress ?? null,
+                censusCachedAt: cached.pulled_at,
+                fmcsaRegisteredEmail:   cached.result.fmcsaRegisteredEmail,
+                fmcsaRegisteredPhone:   cached.result.fmcsaRegisteredPhone ?? null,
+                fmcsaRegisteredAddress: cached.result.fmcsaRegisteredAddress ?? null,
               });
               return;
             }
           } catch (e) {
-            console.warn(`[LOOKUP] Chameleon cap: cache read failed: ${e.message}`);
+            console.warn(`[LOOKUP] Chameleon cap: fallback read failed: ${e.message}`);
           }
           resolve({ notReviewed: true, timedOut: true });
         }, CHAMELEON_CAP_MS)

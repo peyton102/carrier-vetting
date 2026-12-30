@@ -1184,7 +1184,7 @@ export default function CarrierVetting({ settings }) {
       <div style={s.card}>
         <div style={s.cardHead}>FMCSA Identity Linkage</div>
         {form.fmcsaChameleonMatches === null
-          ? <span style={{ fontSize: 12, color: '#6b7280', fontStyle: 'italic' }}>{form.fmcsaEnforcementStale ? 'Not reviewed (enforcement data stale)' : form.fmcsaChameleonTimedOut ? 'Not reviewed (FMCSA slow to respond)' : 'Not reviewed (no data)'}</span>
+          ? <span style={{ fontSize: 12, color: '#6b7280', fontStyle: 'italic' }}>{form.fmcsaEnforcementStale ? 'Not reviewed (enforcement data stale)' : form.fmcsaCensusStale ? 'Not reviewed (census data stale)' : form.fmcsaChameleonTimedOut ? 'Not reviewed (census data rate-limited)' : 'Not reviewed (no data)'}</span>
           : form.fmcsaChameleonMatches.length === 0
             ? <span style={{ fontSize: 12, color: '#111827' }}>No linked carriers found</span>
             : <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

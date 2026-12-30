@@ -739,9 +739,9 @@ export async function runAll() {
     assert(!pdfErr, `PDF: ${pdfErr}`);
   }));
 
-  // 32. Chameleon timed out → PDF renders "FMCSA slow to respond" (no crash)
+  // 32. Chameleon timed out → PDF renders "census data rate-limited" (no crash)
   // contactEmail cleared so the census-unreachable email HOLD doesn't fire (tested separately in test 28)
-  results.push(await t('chameleon timeout → PDF renders "slow to respond", no crash', async () => {
+  results.push(await t('chameleon timeout → PDF renders "census data rate-limited", no crash', async () => {
     const d = { ...CLEAN, contactEmail: null, fmcsaChameleonTimedOut: true, fmcsaChameleonNotReviewed: true, fmcsaChameleonMatches: null, fmcsaEmailNotReviewed: true };
     const r = runVettingRules(d, CFG);
     assert(r.verdict === 'APPROVE', `want APPROVE, got ${r.verdict}: ${r.reasons.join('; ')}`);
